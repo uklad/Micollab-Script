@@ -1,0 +1,8 @@
+# script.sh runs under bash on the MiCollab server: always LF line endings
+*.sh    text eol=lf
+*.md    text
+
+# Mitel patch files: never touch line endings
+*.gz    binary
+*.zip   binary
+*.rpm   binary

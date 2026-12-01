@@ -1,348 +1,178 @@
 #!/bin/bash
+#
+# MiCollab Patch Installer
+# https://github.com/uklad/Micollab-Script
+#
+# Checks which Mitel security patches a MiCollab server needs, installs the ones
+# you tick, verifies them and prints a status report.
+#
+#   curl -fsSL https://github.com/uklad/Micollab-Script/raw/main/script.sh | bash
+#
+# Optional settings (put them before "bash", e.g. "| MENU_LINES=ascii bash"):
+#   MENU_LINES=auto|unicode|ascii|acs   how the menu draws its borders (auto)
+#
+# Layout of this file:
+#   1. Settings         - version, download location, paths on the server
+#   2. Options          - what each menu option is and which versions need it
+#   3. Output helpers
+#   4. Download helpers
+#   5. Installed checks - what each patch changes, and whether it's there
+#   6. Installers       - one function per patch, following Mitel's steps
+#   7. Service restarts
+#   8. Menu             - dialog theme, PuTTY line drawing, sizing
+#   9. Status report
+#  10. main()           - runs everything; called on the last line, so nothing
+#                         happens until the whole script has been downloaded
 
-# MiCollab Patch Installer - bump this when the script changes
-SCRIPT_VERSION="2.4.0"
+# ============================================================================
+# 1. Settings
+# ============================================================================
+SCRIPT_VERSION="3.0.0"
 
-# Function to print colorful messages
-print_info() {
-    echo -e "\e[34m[INFO]\e[0m $1"
-}
+REPO_URL="https://github.com/uklad/Micollab-Script"
+PATCH_URL="$REPO_URL/raw/refs/heads/main/patches"
 
-print_success() {
-    echo -e "\e[32m[SUCCESS]\e[0m $1"
-}
+WORK_DIR="/tmp"                       # patches are downloaded and extracted here
 
-print_error() {
-    echo -e "\e[31m[ERROR]\e[0m $1"
-}
+# Paths on the MiCollab server
+SVC_CMD="/sbin/e-smith/service"
+DB_CMD="/sbin/e-smith/db"
+NPM_REV_FILE="/usr/vm/config/Revision"
+HTTPD_CONF="/etc/httpd/conf/httpd.conf"
+CVE_41713_TEMPLATE="/etc/e-smith/templates/etc/httpd/conf/httpd.conf/VirtualHosts/26npm-ivr-rewrite"
+TDC_VIEWS="/etc/e-smith/web/django/servermanager/ucdiag/tdc/views.py"
+UCS_FEEDBACK="/usr/ucs/feedback/feedback.py"
+NPM_STARTNPM="/usr/vm/bin/startnpm"
+declare -A CS_LIB=(
+  [3]='/var/lib/tomcat7/webapps/ChangeSettingsPortlet/WEB-INF/lib'
+  [8]='/var/lib/tomcat9/webapps/ChangeSettingsPortlet/WEB-INF/lib'
+)
+EB_DIR="/root"                        # Endpoint Block is extracted here, so its
+                                      # verify.sh / uninstall.sh stay on the server
+EB_OVERRIDE="/etc/awv-web-endpoints-enabled"
+declare -A EB_TEMPLATE_SHA256=(
+  ["/etc/e-smith/templates-custom/etc/httpd/conf/httpd.conf/VirtualHosts/26AWVBlockEndpoints"]='5076ec55c2e44439ef01bcc7e4f097bbf7791aa90569728f301841489fe31041'
+  ["/etc/e-smith/templates-custom/etc/httpd/conf/httpd.conf/99awcBlockEndpoints"]='1d7360da1fa2b3d30f3432b2c8fbed5177d6196c78c88d9b89ae633cd7344930'
+  ["/etc/e-smith/templates-custom/etc/rc.d/init.d/masq/90local_chk10BlockAWVPorts"]='920c3c422bff703db10725b60cddad2ab945c1d4c3d3942617f71b81a3d6c597'
+)
 
-# Function to indicate the script is still running
-show_working() {
-    local pid=$1
-    local delay=0.1
-    local spinstr='|/-\'
-    local temp=${spinstr#?}  # Take substring from second character onward
-    while [ "$(ps a | awk '{print $1}' | grep $pid)" ]; do
-        spinstr=$temp${spinstr%"$temp"}  # Recombine the characters
-        printf " [%c]  " "$spinstr"
-        temp=${spinstr#?}  # Update temp to match the current spin
-        sleep $delay
-        printf "\b\b\b\b\b\b"
-    done
-    printf "    \b\b\b\b"
-}
+# ============================================================================
+# 2. Options
+# ============================================================================
+ALL_OPTIONS="1 2 3 4 5 6 7 8 9 10 11"
 
-# Function to fetch a URL to a file with curl
-fetch_file() {
-  local url="$1"
-  local out="$2"
-  if ! command -v curl >/dev/null 2>&1; then
-    print_error "curl is not installed, cannot download $out"
-    return 1
-  fi
-  curl -fL --insecure "$url" -o "$out"
-}
+# MiCollab versions each option is for, in version order
+declare -A OPT_VERSIONS=(
+  [1]='6.0.206.0 - 9.8.2.12, MiVB-X'
+  [2]='9.7.1.13 (9.7 SP1)'
+  [3]='9.8.x below 9.8.3.103'
+  [4]='9.8.0.33 (9.8 GA)'
+  [5]='9.8.0.33 - 9.8.1.201'
+  [6]='9.8.1.5 (9.8 SP1)'
+  [7]='9.8.3.203 (9.8 SP3 FP1)'
+  [8]='10.0.x.x'
+  [9]='10.2.1.205 (10.2 SP1 FP2)'
+  [10]='10.3.0.18 (10.3)'
+  [11]='10.2.x / 10.3.x'
+)
+# What each option fixes
+declare -A OPT_FIXES=(
+  [1]='CVE-2024-41713 (MISA-2024-0029)'
+  [2]='CVE-2024-41714 (MISA-2024-0021)'
+  [3]='CVE-2025-52914 (MISA-2025-0008)'
+  [4]='CVE-2024-41714 (MISA-2024-0021) & CVE-2024-35287 (MISA-2024-0023)'
+  [5]='CVE-2024-47223 (MISA-2024-0028)'
+  [6]='CVE-2024-41714 (MISA-2024-0021) & CVE-2024-35287 (MISA-2024-0023)'
+  [7]='MISA-2026-0006'
+  [8]='CVE-2025-52914 (MISA-2025-0008)'
+  [9]='MISA-2026-0006'
+  [10]='MISA-2026-0012 (CVE-2026-133275, 133303, 133311, 133323, 133324)'
+  [11]='MISA-2026-0012 mitigation: AWV Endpoint Block'
+)
+# Side effects to warn about in the menu
+declare -A OPT_WARN=(
+  [5]='** REBOOT REQUIRED **'
+  [7]='restarts AWV'
+  [9]='restarts AWV'
+  [10]='restarts AWV'
+  [11]='** DISABLES AWV - only if AWV is not used **'
+)
 
-# Function to download and extract patch
-
-download_and_extract() {
-  local url="$1"
-  local patch_file="${url##*/}"  # Extract the filename from the URL
-
-  print_info "Changing directory to /tmp/"
-  cd /tmp/ || { print_error "Failed to change directory to /tmp/"; exit 1; }
-
-  print_info "Downloading patch from $url"
-  if fetch_file "$url" "$patch_file"; then
-    print_success "Download completed successfully"
-  else
-    print_error "Failed to download $patch_file"
-    exit 1
-  fi
-
-  print_info "Extracting $patch_file"
-  case "$patch_file" in
-    *.tar.gz)
-      tar -zxvf "$patch_file" || { print_error "Failed to extract $patch_file"; exit 1; }
-      ;;
-    *.tar)
-      tar -xvf "$patch_file" || { print_error "Failed to extract $patch_file"; exit 1; }
-      ;;
-    *.zip)
-      unzip -o "$patch_file" || { print_error "Failed to extract $patch_file"; exit 1; }
-      ;;
-    *)
-      print_error "Unsupported file format: $patch_file"
-      exit 1
-      ;;
+# Options Mitel recommends for a version ($1). Option 11 is never recommended.
+recommended_for() {
+  local rec=""
+  case "$1" in
+    9.7.0.27)  rec="1" ;;
+    9.7.1.13)  rec="1 2" ;;
+    9.7.1.110) rec="1" ;;
+    9.8.0.33)  rec="1 4 5" ;;
+    9.8.1.5)   rec="1 5 6" ;;
+    9.8.1.108) rec="1 5" ;;
+    9.8.1.201) rec="1 5" ;;
+    9.8.2.12)  rec="1" ;;
+    9.8.3.203) rec="7" ;;
+    10.2.1.205) rec="9" ;;
+    10.3.0.18) rec="10" ;;
   esac
-
-  print_success "Extraction of $patch_file completed successfully"
+  # CVE-2025-52914 (MISA-2025-0008): fixed in 9.8.3.103 and 10.1.0.10;
+  # patches exist for 9.8.x.x (option 3) and 10.0.x.x (option 8)
+  case "$1" in
+    9.8.*)  version_lt "$1" "9.8.3.103" && rec="$rec 3" ;;
+    10.0.*) rec="$rec 8" ;;
+  esac
+  echo $rec
 }
 
-# Function to download only
-download_patch() {
-    local url=$1
-    local patch_file="${url##*/}"  # Extract the filename from the URL
+# Highest version each option's issue affects (from Mitel's notes). Later
+# releases include the fix and can share some patched files (e.g. 9.8.2.12's
+# feedback.py matches a CVE-2024-41714 patch file but its views.py is newer),
+# so a partial match there is "not required", not "incomplete". Only options
+# whose check can report "incomplete" need an entry.
+declare -A AFFECTED_MAX=(
+  [1]='9.8.1.201'   # CVE-2024-41713: 9.8 SP1 FP2 and earlier
+  [2]='9.8.1.5'     # CVE-2024-41714: 9.8 SP1 and earlier
+  [4]='9.8.1.5'
+  [6]='9.8.1.5'
+)
 
-    print_info "Changing directory to /tmp/"
-    cd /tmp/ || { print_error "Failed to change directory to /tmp/"; exit 1; }
-
-    print_info "Downloading patch from $url"
-    if fetch_file "$url" "$patch_file"; then
-        print_success "Download completed successfully"
-    else
-        print_error "Failed to download $patch_file"
-        exit 1
-    fi
+# MISA-2026-0005 has no patch: every release before 9.8.3.203 (9.x and
+# earlier) or 10.2.1.205 (10.x) must be upgraded
+needs_misa_2026_0005_upgrade() {
+  case "$1" in
+    [0-9].*)  version_lt "$1" "9.8.3.203" ;;
+    1[0-9].*) version_lt "$1" "10.2.1.205" ;;
+    *)        return 1 ;;
+  esac
 }
 
-# Function to rename and copy files
-# The originals are kept as views_old.py / feedback_old.py. An existing backup
-# is never overwritten, so re-running can't replace the original with a
-# patched copy.
-rename_and_copy_files() {
-    local f
-    for f in /etc/e-smith/web/django/servermanager/ucdiag/tdc/views.py /usr/ucs/feedback/feedback.py; do
-        if [ -e "${f%.py}_old.py" ]; then
-            print_info "Keeping existing backup ${f%.py}_old.py"
-        else
-            print_info "Renaming ${f##*/} to ${f##*/}_old.py"
-            mv -f "$f" "${f%.py}_old.py" || { print_error "Failed to rename ${f##*/}"; exit 1; }
-        fi
-    done
+# ============================================================================
+# 3. Output helpers
+# ============================================================================
+print_info()    { echo -e "\e[34m[INFO]\e[0m $1"; }
+print_success() { echo -e "\e[32m[SUCCESS]\e[0m $1"; }
+print_error()   { echo -e "\e[31m[ERROR]\e[0m $1"; }
+die()           { print_error "$1"; exit 1; }
 
-    print_info "Copying new views.py and feedback.py"
-    cp -f /tmp/views.py /etc/e-smith/web/django/servermanager/ucdiag/tdc/ || { print_error "Failed to copy views.py"; exit 1; }
-    cp -f /tmp/feedback.py /usr/ucs/feedback/ || { print_error "Failed to copy feedback.py"; exit 1; }
-}
+# Whole-word list helpers (option numbers go above 9, so "10" must not match "1")
+in_list()     { [[ " $2 " == *" $1 "* ]]; }      # in_list ITEM "LIST"
+remove_from() { local l=" ${!2} "; printf -v "$2" '%s' "${l// $1 / }"; }   # remove_from ITEM VARNAME
 
-# Function to run a Mitel patcher.sh with its input from the terminal.
-# When this script is run as "curl ... | bash", stdin is the script itself, so
-# any prompt in patcher.sh (e.g. "run maintenance from Hard Disk?") would read
-# lines of this script as its answer. Reading from /dev/tty lets the user answer.
-run_patcher_sh() {
-    print_info "When asked to run maintenance from Hard Disk, answer N"
-    if ( : </dev/tty ) 2>/dev/null; then
-        sh patcher.sh </dev/tty
-    else
-        # No terminal (e.g. run from cron/automation): give it no input rather
-        # than this script's text
-        sh patcher.sh </dev/null
-    fi
-}
-
-# Function to run NPM-4630 patcher.sh
-run_patcher_NPM-4630() {
-    print_info "Extracting NPM-4630_Fix_Patch_20.8.tar.gz"
-    if tar -zxvf NPM-4630_Fix_Patch_20.8.tar.gz; then
-        print_success "Extraction of NPM-4630_Fix_Patch_20.8.tar.gz completed successfully"
-    else
-        print_error "Failed to extract NPM-4630_Fix_Patch_20.8.tar.gz"
-        exit 1
-    fi
-
-    print_info "Running patcher.sh"
-    print_info "Script may pause for a few seconds until complete"
-    if run_patcher_sh; then
-        print_success "Patcher executed successfully"
-    else
-        print_error "Failed to execute patcher.sh"
-        exit 1
-    fi
-}
-
-# Function to run NPM-4699 patcher.sh
-run_patcher_CVE-2024-41713() {
-    print_info "Extracting security_CVE-2024-41713_MiCollab.tar.gz"
-    if tar -zxvf security_CVE-2024-41713_MiCollab.tar.gz; then
-        print_success "Extraction of security_CVE-2024-41713_MiCollab.tar.gz completed successfully"
-    else
-        print_error "Failed to extract security_CVE-2024-41713_MiCollab.tar.gz"
-        exit 1
-    fi
-
-    print_info "Running patcher.sh"
-    print_info "Script may pause for a few seconds until complete"
-    if run_patcher_sh; then
-        print_success "Patcher executed successfully"
-    else
-        print_error "Failed to execute patcher.sh"
-        exit 1
-    fi
-}
-
-# Function to install an RPM with -Uvh --noscripts
-# Accepts either a bare filename (expected in the current dir) or a relative
-# path (e.g. extracted-folder/package.rpm) - rpm -q only wants the package
-# name, but -Uvh needs the actual path to the file.
-# Any further arguments are passed to rpm as extra flags (e.g. --oldpackage
-# where Mitel's instructions include it).
-install_rpm() {
-    local rpm_path=$1
-    shift
-    local extra_flags=("$@")
-    local rpm_file="${rpm_path##*/}"   # basename, for display/query
-    local rpm_name="${rpm_file%.rpm}"
-    RPM_INSTALLED=0   # set to 1 only when a package is actually installed
-
-    # Check if RPM is already installed
-    if rpm -q "$rpm_name" >/dev/null 2>&1; then
-        print_info "RPM package $rpm_file is already installed. Skipping."
-        return 0
-    fi
-
-    print_info "Installing RPM package: $rpm_file"
-    if rpm -Uvh --noscripts "${extra_flags[@]}" "$rpm_path"; then
-        print_success "RPM installed successfully: $rpm_file"
-        RPM_INSTALLED=1
-    else
-        print_error "Failed to install RPM: $rpm_file"
-        exit 1
-    fi
-}
-
-# AWV conferencing services, controlled through the MSL service wrapper (the
-# same one the AWV admin page's Start/Stop uses). Stop order matches the admin
-# page's "Stop All" (watchdog first); start order matches the AWV installer
-# (watchdog last).
-AWV_STOP_ORDER="tnsdvr-monitor ths mcud ivrd cdr_buffer eocpctl tnsd tnsdvr cpctl muxerd awcwss"
-AWV_START_ORDER="mcud cdr_buffer ivrd ths tnsd tnsdvr muxerd eocpctl cpctl awcwss tnsdvr-monitor"
-
-# Function to stop then start the AWV services after an AWV patch.
-# Note: this drops every active audio, web and video conference.
-restart_awv_services() {
-    local svc_cmd=/sbin/e-smith/service
-    local stop_list="$AWV_STOP_ORDER"
-    local start_list="$AWV_START_ORDER"
-    local failed=""
-
-    if [ ! -x "$svc_cmd" ]; then
-        print_error "$svc_cmd not found - stop/start the AWV services in Server Manager manually"
-        return 1
-    fi
-
-    # Mitel 5000 / Axxess integrations also run sipcfgmgr and sipserver
-    # (stopped last, started last)
-    local switch_name
-    switch_name=$(/sbin/e-smith/db awcconf get SWITCH_NAME 2>/dev/null)
-    case "${switch_name,,}" in
-        *5000*|*axxess*)
-            print_info "Switch type '$switch_name' detected - including sipcfgmgr and sipserver"
-            stop_list="$stop_list sipcfgmgr sipserver"
-            start_list="$start_list sipcfgmgr sipserver"
-            ;;
-    esac
-
-    print_info "Stopping AWV services (active conferences will be dropped)"
-    for svc in $stop_list; do
-        # </dev/null: when run as "curl|bash" stdin is this script itself
-        "$svc_cmd" "$svc" stop </dev/null || failed="$failed $svc(stop)"
-    done
-
-    print_info "Starting AWV services"
-    for svc in $start_list; do
-        "$svc_cmd" "$svc" start </dev/null || failed="$failed $svc(start)"
-    done
-
-    if [ -n "$failed" ]; then
-        print_error "Some AWV service commands reported errors:$failed"
-        print_error "Check the services in Server Manager (Applications > Audio, Web and Video Conferencing)"
-        return 1
-    fi
-    print_success "AWV services restarted"
-}
-
-# Check if dialog is installed
-if ! command -v dialog &> /dev/null; then
-    print_error "dialog command could not be found, please install it to continue."
-    exit 1
-fi
-
-# Get Micollab version
-
-MasVersion=$(config getprop sysconfig MasVersion)
-if [ $? -ne 0 ]; then
-  print_error "Failed to retrieve MasVersion: $?"
-  exit 1
-fi
-
-if [ -z "$MasVersion" ]; then
-  print_error "MasVersion is not set or empty"
-  exit 1
-fi
-
-print_info "MiCollab Patch Installer v$SCRIPT_VERSION"
-print_success "MasVersion Detected as: $MasVersion"
-
-# Determine the preselected options based on MasVersion
-case "$MasVersion" in
-  "9.7.0.27")
-    PRESELECTED="1"
-    ;;
-  "9.7.1.13")
-    PRESELECTED="1 2"
-    ;;
-  "9.7.1.110")
-    PRESELECTED="1"
-    ;;
-  "9.8.0.33")
-    PRESELECTED="1 4 5"
-    ;;
-  "9.8.1.5")
-    PRESELECTED="1 5 6"
-    ;;
-  "9.8.1.108")
-    PRESELECTED="1 5"
-    ;;    
-  "9.8.1.201")
-    PRESELECTED="1 5"
-    ;;
-  "9.8.2.12")
-    PRESELECTED="1"
-    ;;
-  "9.8.3.203")
-    PRESELECTED="7"
-    ;;
-  "10.2.1.205")
-    PRESELECTED="9"
-    ;;
-  "10.3.0.18")
-    PRESELECTED="10"
-    ;;
-  *)
-    PRESELECTED=""
-    ;;
-esac
-
-# Option numbers go above 9, so match whole numbers, never single characters
-# (otherwise "10" would also match option 1)
-is_preselected() { [[ " $PRESELECTED " == *" $1 "* ]]; }
-unpreselect() { local p=" $PRESELECTED "; PRESELECTED="${p// $1 / }"; }
 # version_lt A B: true if version A is lower than version B
 version_lt() { [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | sort -V | head -n1)" = "$1" ]; }
 
-# CVE-2025-52914 (MISA-2025-0008): fixed in 9.8 SP3 FP1 (9.8.3.103) and
-# 10.1 (10.1.0.10); patches exist for 9.8.x.x (option 3) and 10.0.x.x (option 8)
-case "$MasVersion" in
-  9.8.*)  version_lt "$MasVersion" "9.8.3.103" && PRESELECTED="$PRESELECTED 3" ;;
-  10.0.*) PRESELECTED="$PRESELECTED 8" ;;
-esac
-# What Mitel recommends for this version, before the checks change PRESELECTED
-# (used by the status report at the end)
-RECOMMENDED="$PRESELECTED"
+md5_of()    { [ -f "$1" ] && md5sum < "$1" | awk '{print $1}'; }
+sha256_of() { [ -f "$1" ] && sha256sum < "$1" | awk '{print $1}'; }
+file_date() { date -r "$1" '+%Y-%m-%d %H:%M' 2>/dev/null; }
+# Dates come as "2026-11-17 11:42" or, from the Revision file, as
+# "Fri Dec 13 09:15:22 GMT 2024": print either as "YYYY-MM-DD HH:MM"
+norm_date() { date -d "$1" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "$1"; }
 
-# MISA-2026-0005: no patch, an upgrade is needed. Every MiCollab release
-# before 9.8.3.203 (9.x and earlier) or 10.2.1.205 (10.x) must be upgraded.
-UPGRADE_WARNING=0
-case "$MasVersion" in
-  [0-9].*)    version_lt "$MasVersion" "9.8.3.203"  && UPGRADE_WARNING=1 ;;
-  1[0-9].*)   version_lt "$MasVersion" "10.2.1.205" && UPGRADE_WARNING=1 ;;
-esac
+# Is there a terminal to read answers from? (stdin is the script under curl | bash)
+have_tty() { ( : </dev/tty ) 2>/dev/null; }
 
 # Print the MISA-2026-0005 warning. $1 = "flash" to flash it a few times first
-# (done by redrawing, so it flashes even where the terminal's blink is off).
-# It is left on screen in bold red with the blink attribute.
+# (by redrawing, so it flashes even where the terminal's blink is off, as in
+# PuTTY). It is left on screen in bold white on red with the blink attribute.
 show_upgrade_warning() {
   local lines=(
     "  WARNING - MISA-2026-0005"
@@ -365,30 +195,64 @@ show_upgrade_warning() {
   for l in "${lines[@]}"; do printf '\e[1;5;97;41m%-78s\e[0m\n' "$l"; done
   echo
 }
-[ "$UPGRADE_WARNING" = 1 ] && show_upgrade_warning flash
 
-# ---------------------------------------------------------------------------
-# Installed-patch checks
+# ============================================================================
+# 4. Download helpers
+# ============================================================================
+# Download patches/<path> from this repo into WORK_DIR, and cd there.
+# Sets PATCH_FILE to the downloaded file's name.
+download_patch() {
+  local path="$1"
+  PATCH_FILE="${path##*/}"
+  cd "$WORK_DIR" || die "Failed to change directory to $WORK_DIR"
+  command -v curl >/dev/null 2>&1 || die "curl is not installed, cannot download $PATCH_FILE"
+  print_info "Downloading $PATCH_URL/$path"
+  curl -fL --insecure "$PATCH_URL/$path" -o "$PATCH_FILE" || die "Failed to download $PATCH_FILE"
+  print_success "Downloaded $PATCH_FILE to $WORK_DIR"
+}
+
+# Extract an archive in the current directory
+extract_archive() {
+  local file="$1"
+  print_info "Extracting $file"
+  case "$file" in
+    *.tar.gz|*.tgz) tar -zxvf "$file" ;;
+    *.tar)          tar -xvf "$file" ;;
+    *.zip)          unzip -o "$file" ;;
+    *)              die "Unsupported file format: $file" ;;
+  esac || die "Failed to extract $file"
+  print_success "Extracted $file"
+}
+
+download_and_extract() {
+  download_patch "$1"
+  extract_archive "$PATCH_FILE"
+}
+
+# ============================================================================
+# 5. Installed checks
 #
 # Each check looks at what the patch actually changes on the server (files,
-# config, packages), not just whether it was run once. Every check_* function
-# returns:
+# config, packages), not just whether it was run once. Every check_* returns:
 #   0 = installed       (CHECK_WHEN = when, if known)
 #   1 = not installed
 #   2 = incomplete      (CHECK_MISSING = which parts are missing)
 #   3 = superseded      (RPMs only: a newer version is installed, CHECK_NEWER)
-# ---------------------------------------------------------------------------
-declare -A TAG PARTIAL
+# ============================================================================
 CHECK_WHEN=""; CHECK_MISSING=""; CHECK_NEWER=""
+reset_check() { CHECK_WHEN=""; CHECK_MISSING=""; CHECK_NEWER=""; }
 
-md5_of() { [ -f "$1" ] && md5sum < "$1" | awk '{print $1}'; }
-file_date() { date -r "$1" '+%Y-%m-%d %H:%M' 2>/dev/null; }
+# $1 = parts present, $2 = total parts
+parts_status() {
+  [ "$1" -eq "$2" ] && return 0
+  [ "$1" -eq 0 ] && return 1
+  return 2
+}
 
 # Latest entry for a patch note in the NPM Revision file (what sinfo shows).
-# Mitel patcher.sh scripts write "date" then "Patch notes: <note>"; removing a
-# patch (patcher.sh -r) writes "Patch notes: REVERSED <note>".
+# Mitel's patcher.sh writes "date" then "Patch notes: <note>"; removing a patch
+# (patcher.sh -r) writes "Patch notes: REVERSED <note>".
 # Prints the date and returns 0 if the latest entry is an install.
-NPM_REV_FILE="/usr/vm/config/Revision"
 revision_note_date() {
   [ -r "$NPM_REV_FILE" ] || return 1
   local result
@@ -400,32 +264,21 @@ revision_note_date() {
   echo "${result#*|}"
 }
 
-# Turn a list of present/missing parts into a status code
-#   $1 = number of parts present, $2 = total parts
-parts_status() {
-  [ "$1" -eq "$2" ] && return 0
-  [ "$1" -eq 0 ] && return 1
-  return 2
-}
-
 # --- Option 1: CVE-2024-41713 (security_CVE-2024-41713_MiCollab.tar.gz)
-# patcher.sh writes the Revision note, copies the 26npm-ivr-rewrite template
-# and regenerates httpd.conf, which then holds two [R=404] rules. All three
-# must be in place: the live httpd.conf rules are the actual protection.
+# patcher.sh writes the Revision note, copies the 26npm-ivr-rewrite template and
+# regenerates httpd.conf, which then holds two [R=404] rules. All three must be
+# in place: the live httpd.conf rules are the actual protection.
 CVE_41713_NOTE="CVE-2024-41713 : Path Traversal Combined Fix Patch"
-CVE_41713_TEMPLATE="/etc/e-smith/templates/etc/httpd/conf/httpd.conf/VirtualHosts/26npm-ivr-rewrite"
-HTTPD_CONF="/etc/httpd/conf/httpd.conf"
 CVE_41713_RULES=('RewriteRule ^/npm-admin/(.*)..; - [R=404]' 'RewriteRule ^/npm-pwg/(.*)..; - [R=404]')
-has_all_rules() {  # $1 = file
+template_has_rules() {
   local rule
-  [ -r "$1" ] || return 1
+  [ -r "$CVE_41713_TEMPLATE" ] || return 1
   for rule in "${CVE_41713_RULES[@]}"; do
-    grep -qF -- "$rule" "$1" || return 1
+    grep -qF -- "$rule" "$CVE_41713_TEMPLATE" || return 1
   done
 }
-# Mitel's own verification for the live config: grep "npm.*404" httpd.conf
-# must show both an npm-admin and an npm-pwg rule ("if none or only one are
-# seen, the system must be patched")
+# Mitel's own check of the live config: grep "npm.*404" httpd.conf must show
+# both an npm-admin and an npm-pwg rule
 httpd_conf_secure() {
   local lines
   [ -r "$HTTPD_CONF" ] || return 1
@@ -434,10 +287,10 @@ httpd_conf_secure() {
 }
 check_cve_41713() {
   local have=0
-  CHECK_WHEN=""; CHECK_MISSING=""
+  reset_check
   if CHECK_WHEN=$(revision_note_date "$CVE_41713_NOTE"); then have=$((have+1)); else CHECK_MISSING+="Revision note, "; fi
-  if has_all_rules "$CVE_41713_TEMPLATE"; then have=$((have+1)); else CHECK_MISSING+="26npm-ivr-rewrite template, "; fi
-  if httpd_conf_secure; then have=$((have+1)); else CHECK_MISSING+="httpd.conf npm-admin/npm-pwg 404 rules, "; fi
+  if template_has_rules; then have=$((have+1)); else CHECK_MISSING+="26npm-ivr-rewrite template, "; fi
+  if httpd_conf_secure;  then have=$((have+1)); else CHECK_MISSING+="httpd.conf npm-admin/npm-pwg 404 rules, "; fi
   CHECK_MISSING="${CHECK_MISSING%, }"
   parts_status "$have" 3
 }
@@ -445,16 +298,15 @@ check_cve_41713() {
 # --- Options 2, 4, 6: CVE-2024-41714 (views.py + feedback.py)
 # views.py is the same in all three patches; feedback.py differs per version,
 # so it decides which option is installed.
-TDC_VIEWS="/etc/e-smith/web/django/servermanager/ucdiag/tdc/views.py"
-UCS_FEEDBACK="/usr/ucs/feedback/feedback.py"
 VIEWS_MD5="1c4aebbfbf3704b0dc49d95d28afae6e"
 declare -A FEEDBACK_MD5=(
-  [2]='298f126f3d171b1d20eec5b146745860'   # 9.7 SP1 patch.zip
-  [4]='2e80d075e3790f62efefcb033805d02d'   # 9.8 GA patch.zip
-  [6]='e1fa45988c65331f5d022daaabdf6794'   # 9.8 SP1 patch.zip
+  [2]='298f126f3d171b1d20eec5b146745860'   # 9.7_SP1_patch.zip
+  [4]='2e80d075e3790f62efefcb033805d02d'   # 9.8_GA_patch.zip
+  [6]='e1fa45988c65331f5d022daaabdf6794'   # 9.8_SP1_patch.zip
 )
+declare -A CVE_41714_ZIP=( [2]='9.7_SP1_patch.zip' [4]='9.8_GA_patch.zip' [6]='9.8_SP1_patch.zip' )
 check_cve_41714() {  # $1 = option
-  CHECK_WHEN=""; CHECK_MISSING=""
+  reset_check
   # This option's feedback.py isn't there: not installed (another version's
   # patch may be, which is not "incomplete" for this option)
   [ "$(md5_of "$UCS_FEEDBACK")" = "${FEEDBACK_MD5[$1]}" ] || return 1
@@ -467,11 +319,10 @@ check_cve_41714() {  # $1 = option
 # --- Options 4 and 6 also apply CVE-2024-35287 (NPM-4630_Fix_Patch_20.8.tar.gz)
 # patcher.sh writes the Revision note and replaces /usr/vm/bin/startnpm.
 NPM_4630_NOTE="NPM-4630 - Server Console escape to bash as root."
-NPM_STARTNPM="/usr/vm/bin/startnpm"
 STARTNPM_MD5="5d5b07cda203b607f31e1d13ccb78476"
 check_npm_4630() {
   local have=0
-  CHECK_WHEN=""; CHECK_MISSING=""
+  reset_check
   if CHECK_WHEN=$(revision_note_date "$NPM_4630_NOTE"); then have=$((have+1)); else CHECK_MISSING+="NPM-4630 Revision note, "; fi
   if [ "$(md5_of "$NPM_STARTNPM")" = "$STARTNPM_MD5" ]; then have=$((have+1)); else CHECK_MISSING+="patched startnpm, "; fi
   CHECK_MISSING="${CHECK_MISSING%, }"
@@ -493,13 +344,27 @@ check_41714_and_4630() {  # $1 = option
   return 2
 }
 
-# --- RPM options 5, 7, 9, 10: package name and the version-release the patch
-# installs. Keep in sync with the install_rpm_option calls further down.
+# --- Options 5, 7, 9, 10: RPMs. Package name, the version-release the patch
+# installs, the archive it comes in, the RPM inside it, and rpm flags
+# (Mitel's 10.2.1.205 instructions use --oldpackage)
 declare -A RPM_NAME=( [5]='awc-web' [7]='awc-audio-newupg' [9]='awc-audio-newupg' [10]='awc-audio-newupg' )
 declare -A RPM_VR=(   [5]='9.8.1.103-1' [7]='9.8.3.202-2' [9]='10.3.0.7-1' [10]='10.3.0.8-1' )
+declare -A RPM_ARCHIVE=(
+  [5]='CVE-2024-47223/patch.zip'
+  [7]='MISA-2026-0006/AWV-11157_FixPatch_MAS_9.8SP3FP1_10July26.zip'
+  [9]='MISA-2026-0006/AWV-11157_FixPatch_MAS_10.2SP1FP2_14July26.zip'
+  [10]='MISA-2026-0012/AWV-11322_FixPatch_MAS_10.3_HF1.zip'
+)
+declare -A RPM_FILE=(
+  [5]='awc-web-9.8.1.103-1.i386.rpm'
+  [7]='AWV-11157_FixPatch_MAS_9.8SP3FP1_10July26/awc-audio-newupg-9.8.3.202-2.i386.rpm'
+  [9]='AWV-11157_FixPatch_MAS_10.2SP1FP2_14July26/awc-audio-newupg-10.3.0.7-1.x86_64.rpm'
+  [10]='awc-audio-newupg-10.3.0.8-1.x86_64.rpm'
+)
+declare -A RPM_FLAGS=( [9]='--oldpackage' )
 check_rpm() {  # $1 = option
   local installed epoch
-  CHECK_WHEN=""; CHECK_MISSING=""; CHECK_NEWER=""
+  reset_check
   installed=$(rpm -q --qf '%{VERSION}-%{RELEASE}\n' "${RPM_NAME[$1]}" 2>/dev/null) || return 1
   installed=$(printf '%s\n' "$installed" | sort -V | tail -n1)
   if [ "$installed" = "${RPM_VR[$1]}" ]; then
@@ -514,159 +379,30 @@ check_rpm() {  # $1 = option
   return 1
 }
 
-# Highest MiCollab version each option's vulnerability affects (from Mitel's
-# notes). Later releases already include the fix and can share some of the
-# patched files (e.g. 9.8.2.12's feedback.py matches a CVE-2024-41714 patch
-# file but its views.py is newer), so a partial match there is "not required",
-# not "incomplete". Only options whose check can report "incomplete" need this.
-declare -A AFFECTED_MAX=(
-  [1]='9.8.1.201'  # CVE-2024-41713: 9.8 SP1 FP2 (9.8.1.201) and earlier
-  [2]='9.8.1.5'    # CVE-2024-41714: 9.8 SP1 (9.8.1.5) and earlier
-  [4]='9.8.1.5'
-  [6]='9.8.1.5'
-)
-# True if this server's version is newer than the last affected version
-not_affected() {  # $1 = option
-  [ -n "${AFFECTED_MAX[$1]}" ] && version_lt "${AFFECTED_MAX[$1]}" "$MasVersion"
-}
-
-# Record a check result for the menu
-mark_status() {  # $1 = option, $2 = status, $3 = description
-  local short
-  # A partial match on a version the issue doesn't affect is not an
-  # incomplete patch: treat it as not installed (left as yellow, unticked)
-  if [ "$2" = 2 ] && not_affected "$1"; then
-    return 0
-  fi
-  case "$2" in
-    0)
-      if [ -n "$CHECK_WHEN" ]; then
-        # Dates come as "2026-11-17 11:42" or, from the Revision file, as
-        # "Fri Dec 13 09:15:22 GMT 2024": show both as YYYY-MM-DD
-        short=$(date -d "$CHECK_WHEN" '+%Y-%m-%d' 2>/dev/null) || short="${CHECK_WHEN%% *}"
-        TAG[$1]=" [INSTALLED $short]"
-        print_info "Option $1 - $3: installed on $CHECK_WHEN"
-      else
-        TAG[$1]=" [ALREADY INSTALLED]"
-        print_info "Option $1 - $3: installed (install date unknown)"
-      fi
-      unpreselect "$1"
-      ;;
-    3)
-      TAG[$1]=" [NEWER ${CHECK_NEWER} INSTALLED]"
-      print_info "Option $1 - $3: a newer version (${CHECK_NEWER}) is installed"
-      unpreselect "$1"
-      ;;
-    2)
-      TAG[$1]=" [INCOMPLETE - missing: $CHECK_MISSING]"
-      PARTIAL[$1]=1
-      is_preselected "$1" || PRESELECTED="$PRESELECTED $1"
-      print_error "Option $1 - $3: only partly installed - missing: $CHECK_MISSING"
-      ;;
-  esac
-}
-
-check_cve_41713;               mark_status 1 $? "CVE-2024-41713 (MISA-2024-0029)"
-check_cve_41714 2;             mark_status 2 $? "CVE-2024-41714 (MISA-2024-0021)"
-check_41714_and_4630 4;        mark_status 4 $? "CVE-2024-41714 (MISA-2024-0021) & CVE-2024-35287 (MISA-2024-0023)"
-check_41714_and_4630 6;        mark_status 6 $? "CVE-2024-41714 (MISA-2024-0021) & CVE-2024-35287 (MISA-2024-0023)"
-for opt in 5 7 9 10; do
-  check_rpm "$opt";            mark_status "$opt" $? "${RPM_NAME[$opt]}-${RPM_VR[$opt]}"
-done
-
-# CVE-2025-52914 (MISA-2025-0008) ChangeSettingsPortlet patch, options 3/8.
+# --- Options 3 and 8: CVE-2025-52914 (MISA-2025-0008) ChangeSettingsPortlet.
 # The patch replaces ChangeSettingsPortlet.jar (original kept as .jar.old) and
-# restarts tomcat. It counts as applied when the installed jar's MD5 matches
-# the patched jar; the install date is the jar's modification time.
+# restarts tomcat. Installed when the live jar's MD5 matches the patched jar;
+# the install date is the jar's modification time.
 CS_JAR="ChangeSettingsPortlet.jar"
-declare -A CS_LIB=(
-  [3]='/var/lib/tomcat7/webapps/ChangeSettingsPortlet/WEB-INF/lib'
-  [8]='/var/lib/tomcat9/webapps/ChangeSettingsPortlet/WEB-INF/lib'
-)
-declare -A CS_PKG=(
-  [3]='Patch_Micollab-9.8_SP3'
-  [8]='Patch_Micollab-10.0_SP1_FP1'
-)
-declare -A CS_MD5=(
-  [3]='53953ffab753228139435664ca2e292f'
-  [8]='d0485a06226897c0058ffaea27643355'
-)
-
-# Prints the install date and returns 0 if option $1's patched jar is in place
-cs_patch_applied() {
-  local f="${CS_LIB[$1]}/$CS_JAR"
-  [ -f "$f" ] || return 1
-  [ "$(md5sum < "$f" | awk '{print $1}')" = "${CS_MD5[$1]}" ] || return 1
-  date -r "$f" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "unknown date"
-}
-
-# Install option $1's ChangeSettingsPortlet patch
-install_cs_patch() {
-  local opt=$1 lib="${CS_LIB[$1]}" pkg="${CS_PKG[$1]}" got
-  if cs_patch_applied "$opt" >/dev/null; then
-    print_info "CVE-2025-52914 (MISA-2025-0008) patch is already applied (option $opt). Skipping."
-    return 0
-  fi
-  if [ ! -f "$lib/$CS_JAR" ]; then
-    print_error "$lib/$CS_JAR not found - option $opt does not match this MiCollab version. Skipping."
-    return 1
-  fi
-
-  download_and_extract "https://github.com/uklad/Micollab-Script/raw/refs/heads/main/CVE-2025-52914/$pkg.tar.gz"
-
-  got=$(md5sum < "/tmp/$pkg/$CS_JAR" | awk '{print $1}')
-  if [ "$got" != "${CS_MD5[$opt]}" ]; then
-    print_error "Checksum mismatch for $pkg/$CS_JAR (got $got). Not installing."
-    exit 1
-  fi
-  print_success "Checksum verified for $pkg/$CS_JAR"
-
-  if [ -e "$lib/$CS_JAR.old" ]; then
-    print_info "$CS_JAR.old already exists - keeping it as the original backup"
-  else
-    print_info "Renaming $CS_JAR to $CS_JAR.old"
-    mv "$lib/$CS_JAR" "$lib/$CS_JAR.old" || { print_error "Failed to rename $CS_JAR"; exit 1; }
-  fi
-
-  print_info "Copying patched $CS_JAR to $lib"
-  cp -f "/tmp/$pkg/$CS_JAR" "$lib/$CS_JAR" || { print_error "Failed to copy $CS_JAR"; exit 1; }
-  # Match the original file's owner and permissions
-  chown --reference="$lib/$CS_JAR.old" "$lib/$CS_JAR" 2>/dev/null
-  chmod --reference="$lib/$CS_JAR.old" "$lib/$CS_JAR" 2>/dev/null
-  print_success "CVE-2025-52914 (MISA-2025-0008) patch installed (option $opt)"
-  TOMCAT_RESTART_NEEDED=1
-}
-
-# --- Options 3 and 8: installed when the live jar's MD5 matches the patched jar
+declare -A CS_PKG=( [3]='Patch_Micollab-9.8_SP3' [8]='Patch_Micollab-10.0_SP1_FP1' )
+declare -A CS_MD5=( [3]='53953ffab753228139435664ca2e292f' [8]='d0485a06226897c0058ffaea27643355' )
 check_cs() {  # $1 = option
-  CHECK_MISSING=""
-  CHECK_WHEN=$(cs_patch_applied "$1")
+  local f="${CS_LIB[$1]}/$CS_JAR"
+  reset_check
+  [ "$(md5_of "$f")" = "${CS_MD5[$1]}" ] || return 1
+  CHECK_WHEN=$(file_date "$f")
 }
-for opt in 3 8; do
-  check_cs "$opt"; mark_status "$opt" $? "CVE-2025-52914 (MISA-2025-0008)"
-done
 
-# --- Option 11: AWC Endpoint Block (MISA-2026-0012 mitigation, 10.2 / 10.3)
-# Mitel's MiCollab-10.3-AWC-Endpoint-Block-1.0 package. It blocks every AWV web
-# path in Apache and closes the AWV ports in the firewall, so AWV STOPS
-# WORKING. Only for sites that don't use AWV. Never preselected, and asks for
-# confirmation before installing. install.sh puts three templates under
-# templates-custom; they count as installed when all three match the package
-# (SHA256) and the "re-open" flag file is absent.
+# --- Option 11: AWV Endpoint Block (MISA-2026-0012 mitigation, 10.2 / 10.3).
+# Mitel's install.sh puts three templates under templates-custom; installed
+# when all three match the package (SHA256) and the "re-open" flag is absent.
 EB_PKG="MiCollab-10.3-AWC-Endpoint-Block-1.0"
 EB_TGZ_SHA256="5478630a3ca3f8015c88d09a62ae4e199d62de0f6cbbfa82c7ca0ca7f8dd54e6"
-EB_DIR="/root"     # extracted here, so verify.sh / uninstall.sh stay on the server
-EB_OVERRIDE="/etc/awv-web-endpoints-enabled"
-declare -A EB_TEMPLATE_SHA256=(
-  ["/etc/e-smith/templates-custom/etc/httpd/conf/httpd.conf/VirtualHosts/26AWVBlockEndpoints"]='5076ec55c2e44439ef01bcc7e4f097bbf7791aa90569728f301841489fe31041'
-  ["/etc/e-smith/templates-custom/etc/httpd/conf/httpd.conf/99awcBlockEndpoints"]='1d7360da1fa2b3d30f3432b2c8fbed5177d6196c78c88d9b89ae633cd7344930'
-  ["/etc/e-smith/templates-custom/etc/rc.d/init.d/masq/90local_chk10BlockAWVPorts"]='920c3c422bff703db10725b60cddad2ab945c1d4c3d3942617f71b81a3d6c597'
-)
 check_endpoint_block() {
   local f have=0
-  CHECK_WHEN=""; CHECK_MISSING=""
+  reset_check
   for f in "${!EB_TEMPLATE_SHA256[@]}"; do
-    if [ -f "$f" ] && [ "$(sha256sum < "$f" | awk '{print $1}')" = "${EB_TEMPLATE_SHA256[$f]}" ]; then
+    if [ "$(sha256_of "$f")" = "${EB_TEMPLATE_SHA256[$f]}" ]; then
       have=$((have+1)); [ -z "$CHECK_WHEN" ] && CHECK_WHEN=$(file_date "$f")
     else
       CHECK_MISSING+="${f##*/}, "
@@ -678,11 +414,208 @@ check_endpoint_block() {
   [ -z "$CHECK_MISSING" ] && return 0
   return 2
 }
-check_endpoint_block; mark_status 11 $? "AWV Endpoint Block (MISA-2026-0012 mitigation)"
-unpreselect 11   # service impacting: never ticked automatically, even if incomplete
 
-# Install option 11. Returns 0 = installed, 1 = wrong version,
-# 2 = not confirmed, 3 = install.sh reported a problem
+# Run the installed check for an option (sets CHECK_* and returns its status)
+run_check() {
+  case "$1" in
+    1)        check_cve_41713 ;;
+    2)        check_cve_41714 2 ;;
+    4|6)      check_41714_and_4630 "$1" ;;
+    5|7|9|10) check_rpm "$1" ;;
+    3|8)      check_cs "$1" ;;
+    11)       check_endpoint_block ;;
+    *)        reset_check; return 1 ;;
+  esac
+}
+
+# True if this server's version is newer than the last one the option affects
+not_affected() { [ -n "${AFFECTED_MAX[$1]}" ] && version_lt "${AFFECTED_MAX[$1]}" "$MasVersion"; }
+
+# Run every check before the menu, print what's installed, and set:
+#   STATE[opt] = installed | newer | incomplete | recommended | optional | not-required
+#   MENU_STATUS[opt] = the status text shown in the menu
+#   PRESELECTED = options ticked in the menu
+declare -A STATE MENU_STATUS
+check_all_options() {
+  local opt rc
+  PRESELECTED="$RECOMMENDED"
+  for opt in $ALL_OPTIONS; do
+    run_check "$opt"; rc=$?
+    # A partial match on a version the issue doesn't affect is not an
+    # incomplete patch: treat it as not installed
+    [ "$rc" = 2 ] && [ "$opt" != 11 ] && not_affected "$opt" && rc=1
+    case "$rc" in
+      0)
+        STATE[$opt]=installed
+        if [ -n "$CHECK_WHEN" ]; then
+          MENU_STATUS[$opt]="Installed $(date -d "$CHECK_WHEN" '+%Y-%m-%d' 2>/dev/null || echo "${CHECK_WHEN%% *}")"
+          print_info "Option $opt - ${OPT_FIXES[$opt]}: installed on $(norm_date "$CHECK_WHEN")"
+        else
+          MENU_STATUS[$opt]="Installed"
+          print_info "Option $opt - ${OPT_FIXES[$opt]}: installed (install date unknown)"
+        fi
+        remove_from "$opt" PRESELECTED
+        ;;
+      3)
+        STATE[$opt]=newer
+        MENU_STATUS[$opt]="Newer $CHECK_NEWER"
+        print_info "Option $opt - ${OPT_FIXES[$opt]}: a newer version ($CHECK_NEWER) is installed"
+        remove_from "$opt" PRESELECTED
+        ;;
+      2)
+        STATE[$opt]=incomplete
+        MENU_STATUS[$opt]="INCOMPLETE"
+        print_error "Option $opt - ${OPT_FIXES[$opt]}: only partly installed - missing: $CHECK_MISSING"
+        # Ticked so the run completes it - except option 11, which disables
+        # AWV and is never ticked for you
+        [ "$opt" != 11 ] && ! in_list "$opt" "$PRESELECTED" && PRESELECTED="$PRESELECTED $opt"
+        ;;
+      *)
+        if in_list "$opt" "$RECOMMENDED"; then
+          STATE[$opt]=recommended; MENU_STATUS[$opt]="RECOMMENDED"
+        elif [ "$opt" = 11 ] && [[ "$MasVersion" == 10.[23].* ]]; then
+          STATE[$opt]=optional;    MENU_STATUS[$opt]="Optional"
+        else
+          STATE[$opt]=not-required; MENU_STATUS[$opt]="Not required"
+        fi
+        ;;
+    esac
+  done
+}
+
+# ============================================================================
+# 6. Installers
+#
+# Each install_* follows Mitel's instructions for the patch. They exit the
+# script on a download/extract/copy error (the status report still prints).
+# ============================================================================
+
+# Install an RPM with -Uvh --noscripts. $1 = path to the .rpm (relative to the
+# current directory), further arguments are extra rpm flags.
+# Sets RPM_INSTALLED=1 only when a package was actually installed.
+install_rpm() {
+  local rpm_path=$1; shift
+  local rpm_file="${rpm_path##*/}"
+  RPM_INSTALLED=0
+  if rpm -q "${rpm_file%.rpm}" >/dev/null 2>&1; then
+    print_info "RPM package $rpm_file is already installed. Skipping."
+    return 0
+  fi
+  print_info "Installing RPM package: $rpm_file"
+  rpm -Uvh --noscripts "$@" "$rpm_path" || die "Failed to install RPM: $rpm_file"
+  print_success "RPM installed successfully: $rpm_file"
+  RPM_INSTALLED=1
+}
+
+# Run a Mitel patcher.sh (in the current directory) with its input from the
+# terminal. Under "curl | bash" stdin is this script, so a prompt in patcher.sh
+# ("run maintenance from Hard Disk?") would read lines of it as its answer.
+run_patcher_sh() {
+  print_info "Running patcher.sh - when asked to run maintenance from Hard Disk, answer N"
+  print_info "It may pause for a few seconds until complete"
+  if have_tty; then
+    sh patcher.sh </dev/tty
+  else
+    sh patcher.sh </dev/null   # no terminal (cron/automation): give it no input
+  fi || die "Failed to execute patcher.sh"
+  print_success "patcher.sh completed"
+}
+
+# Option 1: CVE-2024-41713
+install_cve_41713() {
+  download_and_extract "CVE-2024-41713/security_CVE-2024-41713_MiCollab.tar.gz"
+  run_patcher_sh
+}
+
+# CVE-2024-41714 for option $1 (2, 4 or 6): replace views.py and feedback.py.
+# The originals are kept as views_old.py / feedback_old.py; an existing backup
+# is never overwritten, so a re-run can't replace the original with a patched copy.
+install_cve_41714_files() {
+  local f
+  download_and_extract "CVE-2024-41714/${CVE_41714_ZIP[$1]}"
+  for f in "$TDC_VIEWS" "$UCS_FEEDBACK"; do
+    if [ -e "${f%.py}_old.py" ]; then
+      print_info "Keeping existing backup ${f%.py}_old.py"
+    else
+      print_info "Renaming ${f##*/} to $(basename "${f%.py}_old.py") (backup of the original)"
+      mv -f "$f" "${f%.py}_old.py" || die "Failed to rename ${f##*/}"
+    fi
+    print_info "Copying patched ${f##*/} to ${f%/*}"
+    cp -f "$WORK_DIR/${f##*/}" "${f%/*}/" || die "Failed to copy ${f##*/}"
+  done
+}
+
+# CVE-2024-35287 (NPM-4630), part of options 4 and 6
+install_npm_4630() {
+  download_and_extract "CVE-2024-35287/NPM-4630_Fix_Patch_20.8.tar.gz"
+  run_patcher_sh
+}
+
+# Options 2, 4, 6. Options 4 and 6 install only the part(s) that are missing
+# (NPM-4630 is shared by both).
+install_cve_41714() {
+  local opt=$1
+  if [ "$opt" = 2 ]; then
+    install_cve_41714_files 2
+    return
+  fi
+  if check_cve_41714 "$opt"; then
+    print_info "CVE-2024-41714 (MISA-2024-0021) files already in place (option $opt)"
+  else
+    install_cve_41714_files "$opt"
+  fi
+  if check_npm_4630; then
+    print_info "CVE-2024-35287 (MISA-2024-0023, NPM-4630) already in place (option $opt)"
+  else
+    install_npm_4630
+  fi
+}
+
+# Options 5, 7, 9, 10. Option 5 (awc-web) needs a reboot; the AWV RPMs need an
+# AWV restart, done once at the end. The archives also hold Mitel's revert RPMs,
+# which are left in WORK_DIR unused.
+install_rpm_option() {
+  local opt=$1
+  download_and_extract "${RPM_ARCHIVE[$opt]}"
+  # shellcheck disable=SC2086   # RPM_FLAGS is a (possibly empty) word list
+  install_rpm "${RPM_FILE[$opt]}" ${RPM_FLAGS[$opt]}
+  if [ "$RPM_INSTALLED" = 1 ]; then
+    if [ "$opt" = 5 ]; then REBOOT_NEEDED=1; else AWV_RESTART_NEEDED=1; fi
+  fi
+}
+
+# Options 3 and 8: CVE-2025-52914. Returns 1 if this option doesn't match the
+# server (its tomcat lib folder isn't there).
+install_cs_patch() {
+  local opt=$1 lib="${CS_LIB[$1]}" pkg="${CS_PKG[$1]}" got
+  if [ ! -f "$lib/$CS_JAR" ]; then
+    print_error "$lib/$CS_JAR not found - option $opt does not match this MiCollab version. Skipping."
+    return 1
+  fi
+
+  download_and_extract "CVE-2025-52914/$pkg.tar.gz"
+  got=$(md5_of "$WORK_DIR/$pkg/$CS_JAR")
+  [ "$got" = "${CS_MD5[$opt]}" ] || die "Checksum mismatch for $pkg/$CS_JAR (got $got). Not installing."
+  print_success "Checksum verified for $pkg/$CS_JAR"
+
+  if [ -e "$lib/$CS_JAR.old" ]; then
+    print_info "$CS_JAR.old already exists - keeping it as the original backup"
+  else
+    print_info "Renaming $CS_JAR to $CS_JAR.old"
+    mv "$lib/$CS_JAR" "$lib/$CS_JAR.old" || die "Failed to rename $CS_JAR"
+  fi
+  print_info "Copying patched $CS_JAR to $lib"
+  cp -f "$WORK_DIR/$pkg/$CS_JAR" "$lib/$CS_JAR" || die "Failed to copy $CS_JAR"
+  # Match the original file's owner and permissions
+  chown --reference="$lib/$CS_JAR.old" "$lib/$CS_JAR" 2>/dev/null
+  chmod --reference="$lib/$CS_JAR.old" "$lib/$CS_JAR" 2>/dev/null
+  print_success "CVE-2025-52914 (MISA-2025-0008) patch installed (option $opt)"
+  TOMCAT_RESTART_NEEDED=1
+}
+
+# Option 11: AWV Endpoint Block. Blocks every AWV web path in Apache and closes
+# the AWV ports, so AWV STOPS WORKING. Asks for confirmation first.
+# Returns 0 = installed, 1 = wrong version, 2 = not confirmed, 3 = install.sh failed
 install_endpoint_block() {
   local flags=() rc
   case "$MasVersion" in
@@ -693,22 +626,24 @@ install_endpoint_block() {
             return 1 ;;
   esac
 
-  if ! dialog --colors --title " AWV Endpoint Block - DISABLES AWV " --defaultno --yesno \
-"\Zb\Z1This makes AWV (Audio, Web and Video Conferencing) STOP WORKING.\Zn\n\n- AWV web portal, web client, join links and documents are blocked\n- AWV audio conferencing stops (SIP / RTP ports are closed)\n- Apache restarts once: MiCollab web pages and clients drop for a few seconds\n\nOnly install this on sites that do NOT use AWV. Take a backup first.\nTo undo: cd $EB_DIR/$EB_PKG && ./uninstall.sh\n\nInstall the AWV Endpoint Block now?" 18 90 \
-       </dev/tty 2>/dev/null; then
+  if ! run_dialog --title " AWV Endpoint Block - DISABLES AWV " --defaultno --yesno \
+"\Zb\Z1This makes AWV (Audio, Web and Video Conferencing) STOP WORKING.\Zn\n\n\
+- AWV web portal, web client, join links and documents are blocked\n\
+- AWV audio conferencing stops (SIP / RTP ports are closed)\n\
+- Apache restarts once: MiCollab web pages and clients drop for a few seconds\n\n\
+Only install this on sites that do NOT use AWV. Take a backup first.\n\
+To undo: cd $EB_DIR/$EB_PKG && ./uninstall.sh\n\n\
+Install the AWV Endpoint Block now?" 18 "$(dialog_width 84)" 2>/dev/null; then
     clear
     print_info "AWV Endpoint Block not confirmed. Skipping."
     return 2
   fi
   clear
 
-  download_patch "https://github.com/uklad/Micollab-Script/raw/refs/heads/main/MISA-2026-0012/$EB_PKG.tar.gz"
-  if [ "$(sha256sum < "$EB_PKG.tar.gz" | awk '{print $1}')" != "$EB_TGZ_SHA256" ]; then
-    print_error "Checksum mismatch for $EB_PKG.tar.gz. Not installing."
-    exit 1
-  fi
-  print_success "Checksum verified for $EB_PKG.tar.gz"
-  tar -xzf "$EB_PKG.tar.gz" -C "$EB_DIR" || { print_error "Failed to extract $EB_PKG.tar.gz to $EB_DIR"; exit 1; }
+  download_patch "MISA-2026-0012/$EB_PKG.tar.gz"
+  [ "$(sha256_of "$PATCH_FILE")" = "$EB_TGZ_SHA256" ] || die "Checksum mismatch for $PATCH_FILE. Not installing."
+  print_success "Checksum verified for $PATCH_FILE"
+  tar -xzf "$PATCH_FILE" -C "$EB_DIR" || die "Failed to extract $PATCH_FILE to $EB_DIR"
   print_info "Running Mitel's install.sh${flags[*]:+ ${flags[*]}} (from $EB_DIR/$EB_PKG)"
   ( cd "$EB_DIR/$EB_PKG" && ./install.sh "${flags[@]}" </dev/null )
   rc=$?
@@ -719,350 +654,439 @@ install_endpoint_block() {
   print_success "AWV Endpoint Block installed: AWV is now blocked"
 }
 
-# Menu labels, one per option, in version order (by the first version each
-# option applies to)
-MENU_LABELS=(
-  [1]="6.0 to 9.8 SP2 + MiVB-X (6.0.206.0 - 9.8.2.12) CVE-2024-41713 (MISA-2024-0029)"
-  [2]="9.7 SP1 (9.7.1.13) CVE-2024-41714 (MISA-2024-0021)"
-  [3]="9.8 (9.8.x.x below 9.8.3.103) CVE-2025-52914 (MISA-2025-0008)"
-  [4]="9.8 GA (9.8.0.33) CVE-2024-41714 (MISA-2024-0021) & CVE-2024-35287 (MISA-2024-0023)"
-  [5]="9.8 GA to 9.8 SP1FP2 (9.8.0.33 - 9.8.1.201) CVE-2024-47223 (MISA-2024-0028) - ** Reboot Required **"
-  [6]="9.8 SP1 (9.8.1.5) CVE-2024-41714 (MISA-2024-0021) & CVE-2024-35287 (MISA-2024-0023)"
-  [7]="9.8 SP3FP1 (9.8.3.203) MISA-2026-0006"
-  [8]="10.0 (10.0.x.x) CVE-2025-52914 (MISA-2025-0008)"
-  [9]="10.2 SP1FP2 (10.2.1.205) MISA-2026-0006"
-  [10]="10.3 (10.3.0.18) MISA-2026-0012 (CVE-2026-133275, 133303, 133311, 133323, 133324)"
-  [11]="10.2 / 10.3 AWV Endpoint Block (MISA-2026-0012 mitigation) - ** DISABLES AWV - only if AWV is not used **"
-)
+# After installing, run the same check again to confirm the patch is in place
+verify_option() {
+  run_check "$1"
+  case $? in
+    0|3) print_success "Verified: option $1 is installed${CHECK_WHEN:+ ($(norm_date "$CHECK_WHEN"))}"
+         RUN_RESULT[$1]="Installed" ;;
+    *)   print_error "Verification FAILED for option $1 - ${CHECK_MISSING:-patch not detected}"
+         RUN_RESULT[$1]="Failed"
+         VERIFY_FAILED="$VERIFY_FAILED $1" ;;
+  esac
+}
 
-# Colour each item (dialog --colors: \Zb bold, \Z1 red, \Z2 green, \Z3 yellow,
-# \Zn reset). Bold gives the bright variant, which reads well on black:
-#   green  = already installed (or superseded by a newer version)
-#   red    = recommended for this version, or only partly installed (ticked)
-#   yellow = not required for this version
-MENU_ITEMS=()
-for opt in 1 2 3 4 5 6 7 8 9 10 11; do
-  if [ -n "${PARTIAL[$opt]}" ]; then
-    colour='\Zb\Z1'; state=on
-  elif [ -n "${TAG[$opt]}" ]; then
-    colour='\Zb\Z2'; state=off
-  elif is_preselected "$opt"; then
-    colour='\Zb\Z1'; state=on
-  else
-    colour='\Zb\Z3'; state=off
+# Install one option: check again first (an earlier choice may have applied the
+# same files), install, then verify. Sets RUN_RESULT[opt].
+install_option() {
+  local opt=$1
+  run_check "$opt"
+  case $? in
+    0) print_info "Option $opt is already installed. Skipping."
+       RUN_RESULT[$opt]="Skipped (already installed)"; return ;;
+    3) print_info "Option $opt: a newer version ($CHECK_NEWER) is already installed. Skipping, so it isn't downgraded."
+       RUN_RESULT[$opt]="Skipped (newer installed)"; return ;;
+  esac
+
+  print_info "=== Option $opt: ${OPT_FIXES[$opt]} ==="
+  case "$opt" in
+    1)        install_cve_41713 ;;
+    2|4|6)    install_cve_41714 "$opt" ;;
+    5|7|9|10) install_rpm_option "$opt" ;;
+    3|8)      install_cs_patch "$opt" || { RUN_RESULT[$opt]="Skipped (wrong version)"; return; } ;;
+    11)       install_endpoint_block
+              case $? in
+                1) RUN_RESULT[11]="Skipped (wrong version)"; return ;;
+                2) RUN_RESULT[11]="Skipped (not confirmed)"; return ;;
+                3) RUN_RESULT[11]="Failed"; VERIFY_FAILED="$VERIFY_FAILED 11"; return ;;
+              esac ;;
+    *)        print_error "Invalid choice $opt. Skipping."
+              RUN_RESULT[$opt]="Skipped (invalid)"; return ;;
+  esac
+  verify_option "$opt"
+}
+
+# ============================================================================
+# 7. Service restarts
+# ============================================================================
+# AWV conferencing services, controlled through the MSL service wrapper (the
+# same one the AWV admin page's Start/Stop uses). Stop order matches the admin
+# page's "Stop All" (watchdog first); start order matches the AWV installer
+# (watchdog last).
+AWV_STOP_ORDER="tnsdvr-monitor ths mcud ivrd cdr_buffer eocpctl tnsd tnsdvr cpctl muxerd awcwss"
+AWV_START_ORDER="mcud cdr_buffer ivrd ths tnsd tnsdvr muxerd eocpctl cpctl awcwss tnsdvr-monitor"
+
+# Stop then start the AWV services. This drops every active conference.
+restart_awv_services() {
+  local stop_list="$AWV_STOP_ORDER" start_list="$AWV_START_ORDER" failed="" svc switch_name
+
+  if [ ! -x "$SVC_CMD" ]; then
+    print_error "$SVC_CMD not found - stop/start the AWV services in Server Manager manually"
+    return 1
   fi
-  [ "$opt" = 11 ] && state=off   # option 11 disables AWV: never ticked for you
-  MENU_ITEMS+=("$opt" "${colour}${MENU_LABELS[$opt]}${TAG[$opt]}\\Zn" "$state")
-done
 
-# Dark theme for this menu only, so the red/green/yellow items are readable
-# (dialog's default blue screen and grey box make them hard to see).
-# Written to a temp file and passed via DIALOGRC; the server's own dialog
-# settings are not changed.
-DIALOG_THEME=$(mktemp /tmp/micollab-dialogrc.XXXXXX)
-cat > "$DIALOG_THEME" <<'EOF'
-use_shadow = OFF
+  # Mitel 5000 / Axxess integrations also run sipcfgmgr and sipserver
+  # (stopped last, started last)
+  switch_name=$("$DB_CMD" awcconf get SWITCH_NAME 2>/dev/null)
+  case "${switch_name,,}" in
+    *5000*|*axxess*)
+      print_info "Switch type '$switch_name' detected - including sipcfgmgr and sipserver"
+      stop_list="$stop_list sipcfgmgr sipserver"
+      start_list="$start_list sipcfgmgr sipserver"
+      ;;
+  esac
+
+  print_info "Stopping AWV services (active conferences will be dropped)"
+  for svc in $stop_list; do
+    "$SVC_CMD" "$svc" stop </dev/null || failed="$failed $svc(stop)"
+  done
+  print_info "Starting AWV services"
+  for svc in $start_list; do
+    "$SVC_CMD" "$svc" start </dev/null || failed="$failed $svc(start)"
+  done
+
+  if [ -n "$failed" ]; then
+    print_error "Some AWV service commands reported errors:$failed"
+    print_error "Check the services in Server Manager (Applications > Audio, Web and Video Conferencing)"
+    return 1
+  fi
+  print_success "AWV services restarted"
+}
+
+# Restart what the installed patches need, once each
+restart_services() {
+  if [ "$AWV_RESTART_NEEDED" = 1 ]; then
+    restart_awv_services || { RESTART_FAILED=1; AWV_SVC_FAILED=1; }
+  elif in_list 7 "$CHOICES" || in_list 9 "$CHOICES" || in_list 10 "$CHOICES"; then
+    print_info "AWV restart skipped: the selected AWV patch was already installed, so nothing changed"
+  fi
+
+  # CVE-2025-52914 (Mitel: no user impact restarting this service)
+  if [ "$TOMCAT_RESTART_NEEDED" = 1 ]; then
+    print_info "Restarting tomcat"
+    if service tomcat restart </dev/null; then
+      print_success "tomcat restarted"
+    else
+      print_error "tomcat restart failed - run: service tomcat restart"
+      RESTART_FAILED=1
+    fi
+  fi
+
+  # Not done automatically: Mitel says to reboot when convenient to the customer
+  if [ "$REBOOT_NEEDED" = 1 ]; then
+    print_info "CVE-2024-47223 (MISA-2024-0028, option 5) needs a reboot to take effect. Reboot the MiCollab server when convenient."
+  fi
+}
+
+# ============================================================================
+# 8. Menu
+# ============================================================================
+DIALOG_THEME=""
+DIALOG_OPTS=()
+
+# Blue screen with a black dialog box, so the red / green / yellow items stay
+# readable. Written to a temp file and passed via DIALOGRC; the server's own
+# dialog settings are not changed. Only settings that old dialog versions
+# (CentOS 6) understand are used: an unknown name stops dialog.
+write_dialog_theme() {
+  DIALOG_THEME=$(mktemp /tmp/micollab-dialogrc.XXXXXX) || return
+  cat > "$DIALOG_THEME" <<'EOF'
+use_shadow = ON
 use_colors = ON
-screen_color = (WHITE,BLACK,OFF)
-shadow_color = (BLACK,BLACK,OFF)
+screen_color = (WHITE,BLUE,ON)
+shadow_color = (BLACK,BLACK,ON)
 dialog_color = (WHITE,BLACK,OFF)
-title_color = (CYAN,BLACK,ON)
-border_color = (WHITE,BLACK,ON)
-button_active_color = (BLACK,CYAN,OFF)
+title_color = (YELLOW,BLACK,ON)
+border_color = (CYAN,BLACK,ON)
+button_active_color = (WHITE,BLUE,ON)
 button_inactive_color = (WHITE,BLACK,OFF)
-button_key_active_color = (BLACK,CYAN,OFF)
-button_key_inactive_color = (CYAN,BLACK,ON)
-button_label_active_color = (BLACK,CYAN,OFF)
+button_key_active_color = (YELLOW,BLUE,ON)
+button_key_inactive_color = (YELLOW,BLACK,ON)
+button_label_active_color = (WHITE,BLUE,ON)
 button_label_inactive_color = (WHITE,BLACK,ON)
-position_indicator_color = (CYAN,BLACK,ON)
+inputbox_color = (WHITE,BLACK,OFF)
+inputbox_border_color = (CYAN,BLACK,ON)
+searchbox_color = (WHITE,BLACK,OFF)
+searchbox_title_color = (YELLOW,BLACK,ON)
+searchbox_border_color = (CYAN,BLACK,ON)
+position_indicator_color = (YELLOW,BLACK,ON)
 menubox_color = (WHITE,BLACK,OFF)
-menubox_border_color = (WHITE,BLACK,ON)
+menubox_border_color = (CYAN,BLACK,ON)
 item_color = (WHITE,BLACK,OFF)
 item_selected_color = (WHITE,BLUE,ON)
 tag_color = (CYAN,BLACK,ON)
-tag_selected_color = (WHITE,BLUE,ON)
+tag_selected_color = (YELLOW,BLUE,ON)
 tag_key_color = (CYAN,BLACK,ON)
-tag_key_selected_color = (WHITE,BLUE,ON)
+tag_key_selected_color = (YELLOW,BLUE,ON)
 check_color = (WHITE,BLACK,ON)
-check_selected_color = (WHITE,BLUE,ON)
-uarrow_color = (CYAN,BLACK,ON)
-darrow_color = (CYAN,BLACK,ON)
+check_selected_color = (YELLOW,BLUE,ON)
+uarrow_color = (YELLOW,BLACK,ON)
+darrow_color = (YELLOW,BLACK,ON)
 EOF
-
-# Display the dialog with preselected options
-MENU_WARNING=""
-[ "$UPGRADE_WARNING" = 1 ] && MENU_WARNING="\n\Zb\Zr\Z1 WARNING: MiCollab $MasVersion must be UPGRADED to address MISA-2026-0005 (all systems prior to 9.8.3.203 or 10.2.1.205) \Zn"
-CHOICES=$(DIALOGRC="$DIALOG_THEME" dialog --colors --backtitle "MiCollab Patch Installer v$SCRIPT_VERSION" --title " Patch Selector v$SCRIPT_VERSION - MiCollab $MasVersion " --checklist \
-"Choose the patch version(s): Micollab Version Detected : $MasVersion\n\Zb\Z1Red\Zn = recommended or incomplete (preselected)   \Zb\Z2Green\Zn = already installed   \Zb\Z3Yellow\Zn = not required for this version$MENU_WARNING" 24 150 11 \
-    "${MENU_ITEMS[@]}" \
-    3>&1 1>&2 2>&3 3>&-)
-rm -f "$DIALOG_THEME"
-clear
-CHOICES="${CHOICES//\"/}"   # some dialog versions quote each tag
-
-# Process the selected options
-# Run the installed check for an option (sets CHECK_* and returns its status)
-run_check() {
-    case "$1" in
-        1)         check_cve_41713 ;;
-        2)         check_cve_41714 2 ;;
-        4|6)       check_41714_and_4630 "$1" ;;
-        5|7|9|10)  check_rpm "$1" ;;
-        3|8)       check_cs "$1" ;;
-        11)        check_endpoint_block ;;
-        *)         return 1 ;;
-    esac
 }
 
-# After installing, run the same check again to confirm the patch is in place
-verify_option() {
-    run_check "$1"
-    case $? in
-        0|3) print_success "Verified: option $1 is installed${CHECK_WHEN:+ ($CHECK_WHEN)}"
-             RUN_RESULT[$1]="Installed" ;;
-        *)   print_error "Verification FAILED for option $1 - ${CHECK_MISSING:-patch not detected}"
-             RUN_RESULT[$1]="Failed"
-             VERIFY_FAILED="$VERIFY_FAILED $1" ;;
-    esac
+# Box-drawing lines. dialog/ncurses normally draws them with the VT100
+# line-drawing character set, which PuTTY ignores in UTF-8 mode, so the borders
+# show as "lqqqk" / "x". In a UTF-8 locale, NCURSES_NO_UTF8_ACS=1 makes ncurses
+# send real Unicode box characters instead; otherwise plain ASCII (+-|) is used.
+# Override with MENU_LINES=unicode|ascii|acs.
+setup_line_drawing() {
+  local mode="${MENU_LINES:-auto}" charmap
+  if [ "$mode" = auto ]; then
+    charmap=$(locale charmap 2>/dev/null)
+    if [ "$charmap" = "UTF-8" ]; then mode=unicode; else mode=ascii; fi
+  fi
+  case "$mode" in
+    unicode) export NCURSES_NO_UTF8_ACS=1 ;;
+    ascii)
+      if dialog --help 2>&1 | grep -q -- '--ascii-lines'; then
+        DIALOG_OPTS+=(--ascii-lines)
+      else
+        export NCURSES_NO_UTF8_ACS=1   # old dialog: best effort
+      fi ;;
+    acs) ;;                             # ncurses default
+  esac
 }
 
-# ---------------------------------------------------------------------------
-# Status report, printed when the script finishes (also after an error exit
-# or when nothing was selected). A plain-text table with one row for every
-# option (1-10), including the ones not required for this version. Columns are
-# separated by " | ".
-# ---------------------------------------------------------------------------
+# Terminal size (TERM_ROWS x TERM_COLS), defaulting to 24 x 80
+get_term_size() {
+  local size
+  size=$( { stty size </dev/tty; } 2>/dev/null)
+  TERM_ROWS=${size% *}; TERM_COLS=${size#* }
+  [[ "$TERM_ROWS" =~ ^[0-9]+$ ]] || TERM_ROWS=$(tput lines 2>/dev/null)
+  [[ "$TERM_COLS" =~ ^[0-9]+$ ]] || TERM_COLS=$(tput cols 2>/dev/null)
+  [[ "$TERM_ROWS" =~ ^[0-9]+$ ]] && [ "$TERM_ROWS" -ge 10 ] || TERM_ROWS=24
+  [[ "$TERM_COLS" =~ ^[0-9]+$ ]] && [ "$TERM_COLS" -ge 40 ] || TERM_COLS=80
+}
+
+# A dialog width: $1 wanted, at most the terminal width less a margin
+dialog_width() {
+  local w=$1 max=$((TERM_COLS - 4))
+  [ "$w" -gt "$max" ] && w=$max
+  echo "$w"
+}
+
+# dialog with the theme, line drawing and colour settings
+run_dialog() {
+  local keys=/dev/stdin
+  have_tty && keys=/dev/tty       # keys from the terminal, not the piped script
+  DIALOGRC="$DIALOG_THEME" dialog --colors --no-collapse "${DIALOG_OPTS[@]}" \
+    --backtitle "MiCollab Patch Installer v$SCRIPT_VERSION  |  $(hostname 2>/dev/null)  |  MiCollab $MasVersion" \
+    "$@" <"$keys"
+}
+
+# Rows a line of dialog text takes in a box $2 columns wide (\Z codes don't count)
+text_rows() {
+  local plain inner=$(( $2 - 4 ))
+  plain=$(printf '%s' "$1" | sed 's/\\Z.//g')
+  echo $(( (${#plain} + inner - 1) / inner ))
+}
+
+# Show the checklist and set CHOICES to the ticked options
+choose_options() {
+  local opt colour state label longest=0 width height list_h text_lines=0 l
+  local status_w=0 ver_w=0
+  local -a items text
+
+  for opt in $ALL_OPTIONS; do
+    [ "${#MENU_STATUS[$opt]}" -gt "$status_w" ] && status_w=${#MENU_STATUS[$opt]}
+    [ "${#OPT_VERSIONS[$opt]}" -gt "$ver_w" ] && ver_w=${#OPT_VERSIONS[$opt]}
+  done
+
+  # One row per option: status | versions | fixes (+ warning). The important
+  # parts come first, so a narrow terminal only cuts off the end of the line.
+  for opt in $ALL_OPTIONS; do
+    printf -v label "%-${status_w}s  %-${ver_w}s  %s%s" "${MENU_STATUS[$opt]}" "${OPT_VERSIONS[$opt]}" \
+      "${OPT_FIXES[$opt]}" "${OPT_WARN[$opt]:+  ${OPT_WARN[$opt]}}"
+    [ "${#label}" -gt "$longest" ] && longest=${#label}
+
+    # \Zb bold (bright), \Z1 red, \Z2 green, \Z3 yellow, \Zn reset
+    case "${STATE[$opt]}" in
+      installed|newer)       colour='\Zb\Z2' ;;   # green
+      incomplete|recommended) colour='\Zb\Z1' ;;  # red
+      optional)              colour='\Zb\Z6' ;;   # cyan
+      *)                     colour='\Zb\Z3' ;;   # yellow
+    esac
+    state=off; in_list "$opt" "$PRESELECTED" && state=on
+    items+=("$opt" "${colour}${label}\\Zn" "$state")
+  done
+
+  text=(
+    "Space = tick / untick     Enter = install the ticked options"
+    "\Zb\Z1Red\Zn = recommended / incomplete   \Zb\Z2Green\Zn = installed   \Zb\Z3Yellow\Zn = not required   \Zb\Z6Cyan\Zn = optional"
+  )
+  [ "$UPGRADE_WARNING" = 1 ] && \
+    text+=("\Zb\Zr\Z1 UPGRADE REQUIRED - MISA-2026-0005 (9.8.3.203 / 10.2.1.205 or later) \Zn")
+
+  # Fit the terminal: wide enough for the longest row if possible; high enough
+  # for the list (11 rows) + text + borders and buttons (7 rows), less 3 rows
+  # for the back title and shadow. The list scrolls if the terminal is short.
+  width=$(dialog_width $((longest + 14)))
+  for l in "${text[@]}"; do text_lines=$((text_lines + $(text_rows "$l" "$width"))); done
+  height=$((11 + text_lines + 7))
+  [ "$height" -gt $((TERM_ROWS - 3)) ] && height=$((TERM_ROWS - 3))
+  list_h=$((height - text_lines - 7))
+  [ "$list_h" -lt 3 ] && list_h=3
+
+  printf -v l '%s\\n' "${text[@]}"     # dialog turns "\n" into a line break
+  CHOICES=$(run_dialog --title " Patch Selector v$SCRIPT_VERSION - MiCollab $MasVersion " \
+    --checklist "${l%\\n}" "$height" "$width" "$list_h" "${items[@]}" 3>&1 1>&2 2>&3 3>&-)
+  clear
+  CHOICES="${CHOICES//\"/}"   # some dialog versions quote each tag
+}
+
+# ============================================================================
+# 9. Status report
+#
+# Printed when the script finishes, also after an error exit or when nothing
+# was selected. A plain-text table, one row for every option, columns separated
+# by " | " so it splits cleanly into spreadsheet columns.
+# ============================================================================
 declare -A RUN_RESULT
 CURRENT_CHOICE=""
 
 print_report() {
-    local host today opt status when notes run selected
-    local -a rows widths cols
-    local row i w line sep
-    host=$(hostname 2>/dev/null)
-    today=$(date '+%Y-%m-%d %H:%M')
-    # Exited part-way through an install (download or patcher error)
-    if [ -n "$CURRENT_CHOICE" ] && [ -z "${RUN_RESULT[$CURRENT_CHOICE]}" ]; then
-        RUN_RESULT[$CURRENT_CHOICE]="Failed"
+  local opt status when notes run i w line sep=""
+  local -a rows widths cols
+  local ncol=7 last=6
+
+  # Exited part-way through an install (download or patcher error)
+  if [ -n "$CURRENT_CHOICE" ] && [ -z "${RUN_RESULT[$CURRENT_CHOICE]}" ]; then
+    RUN_RESULT[$CURRENT_CHOICE]="Failed"
+  fi
+
+  # Rows are tab-separated here, then padded to column widths below
+  rows=("Option"$'\t'"MiCollab version"$'\t'"Fixes"$'\t'"Status"$'\t'"Installed on"$'\t'"This run"$'\t'"Notes")
+  for opt in $ALL_OPTIONS; do
+    run_check "$opt"
+    case $? in
+      0) status="Installed" ;;
+      3) status="Newer version installed" ;;
+      2) if [ "$opt" != 11 ] && not_affected "$opt"; then status="Not required"; else status="Incomplete"; fi ;;
+      *) if in_list "$opt" "$RECOMMENDED"; then status="Not installed"; else status="Not required"; fi ;;
+    esac
+
+    when=""
+    case "$status" in Installed|Incomplete) [ -n "$CHECK_WHEN" ] && when=$(norm_date "$CHECK_WHEN") ;; esac
+
+    notes=""
+    case "$status" in
+      Incomplete)                notes="Missing: $CHECK_MISSING" ;;
+      "Newer version installed") notes="${RPM_NAME[$opt]}-$CHECK_NEWER" ;;
+      "Not installed")           notes="Recommended for $MasVersion" ;;
+    esac
+    # Option 11 is an optional mitigation, not a patch
+    if [ "$opt" = 11 ]; then
+      case "$status" in
+        Installed) notes="AWV is blocked (uninstall: $EB_DIR/$EB_PKG/uninstall.sh)" ;;
+        "Not required")
+          if [[ "$MasVersion" == 10.[23].* ]]; then
+            status="Not installed"; notes="Optional: only for sites that do not use AWV"
+          fi ;;
+      esac
+    fi
+    if [ "$opt" = 5 ] && [ "${RUN_RESULT[5]}" = "Installed" ]; then
+      notes="${notes:+$notes; }Reboot required"
+    fi
+    if in_list "$opt" "7 9 10" && [ "${RUN_RESULT[$opt]}" = "Installed" ] && [ "$AWV_SVC_FAILED" = 1 ]; then
+      notes="${notes:+$notes; }Check AWV services restarted"
     fi
 
-    # Rows are tab-separated here, then padded to column widths below
-    rows=("Option"$'\t'"Patch"$'\t'"Status"$'\t'"Installed on"$'\t'"This run"$'\t'"Notes")
-    for opt in 1 2 3 4 5 6 7 8 9 10 11; do
-        selected=0; [[ " $CHOICES " == *" $opt "* ]] && selected=1
-        run_check "$opt"
-        case $? in
-            0) status="Installed" ;;
-            3) status="Newer version installed" ;;
-            2) if not_affected "$opt"; then status="Not required"; else status="Incomplete"; fi ;;
-            *) if [[ " $RECOMMENDED " == *" $opt "* ]]; then status="Not installed"; else status="Not required"; fi ;;
-        esac
-
-        when=""
-        case "$status" in Installed|Incomplete) when="$CHECK_WHEN" ;; esac
-        # One date format for every row (the Revision file uses "Fri Dec 13 ...")
-        [ -n "$when" ] && when=$(date -d "$when" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "$when")
-        notes=""
-        case "$status" in
-            Incomplete)                notes="Missing: $CHECK_MISSING" ;;
-            "Newer version installed") notes="${RPM_NAME[$opt]}-$CHECK_NEWER" ;;
-            "Not installed")           notes="Recommended for $MasVersion" ;;
-        esac
-        # Option 11 is an optional mitigation, not a patch
-        if [ "$opt" = 11 ]; then
-            case "$status" in
-                Installed) notes="AWV is blocked (uninstall: $EB_DIR/$EB_PKG/uninstall.sh)" ;;
-                "Not required") case "$MasVersion" in 10.2.*|10.3.*) status="Not installed"; notes="Optional: only for sites that do not use AWV" ;; esac ;;
-            esac
-        fi
-        if [ "$opt" = 5 ] && [ "${RUN_RESULT[5]}" = "Installed" ]; then
-            notes="${notes:+$notes; }Reboot required"
-        fi
-        if [[ " 7 9 10 " == *" $opt "* ]] && [ "${RUN_RESULT[$opt]}" = "Installed" ] && [ "$AWV_SVC_FAILED" = 1 ]; then
-            notes="${notes:+$notes; }Check AWV services restarted"
-        fi
-
-        run="${RUN_RESULT[$opt]}"
-        [ -z "$run" ] && { [ "$selected" = 1 ] && run="Not run" || run="Not selected"; }
-
-        rows+=("$opt"$'\t'"${MENU_LABELS[$opt]}"$'\t'"$status"$'\t'"${when:--}"$'\t'"$run"$'\t'"${notes:--}")
-    done
-
-    # Width of each column
-    widths=(0 0 0 0 0 0)
-    for row in "${rows[@]}"; do
-        IFS=$'\t' read -r -a cols <<< "$row"
-        for i in 0 1 2 3 4 5; do
-            [ "${#cols[$i]}" -gt "${widths[$i]}" ] && widths[$i]=${#cols[$i]}
-        done
-    done
-
-    echo
-    echo "PATCH STATUS REPORT"
-    echo "Hostname:          $host"
-    echo "MiCollab version:  $MasVersion"
-    echo "Report date:       $today"
-    echo "Installer version: $SCRIPT_VERSION"
-    if [ "$UPGRADE_WARNING" = 1 ]; then
-        echo "MISA-2026-0005:    UPGRADE REQUIRED (all systems prior to 9.8.3.203 or 10.2.1.205)"
-    else
-        echo "MISA-2026-0005:    No upgrade required"
+    run="${RUN_RESULT[$opt]}"
+    if [ -z "$run" ]; then
+      if in_list "$opt" "$CHOICES"; then run="Not run"; else run="Not selected"; fi
     fi
-    echo
-    for row in "${rows[@]}"; do
-        IFS=$'\t' read -r -a cols <<< "$row"
-        line=""
-        for i in 0 1 2 3 4 5; do
-            if [ "$i" -eq 5 ]; then
-                line+="${cols[$i]}"                       # no padding on the last column
-            else
-                line+=$(printf '%-*s | ' "${widths[$i]}" "${cols[$i]}")
-            fi
-        done
-        echo "$line"
-        if [ -z "$sep" ]; then
-            # Rule under the header row
-            sep=""
-            for i in 0 1 2 3 4 5; do
-                w=${widths[$i]}
-                sep+=$(printf '%*s' "$w" '' | tr ' ' '-')
-                [ "$i" -lt 5 ] && sep+="-+-"
-            done
-            echo "$sep"
-        fi
+
+    # Empty cells are "-" (read -a with a tab IFS would collapse them)
+    rows+=("$opt"$'\t'"${OPT_VERSIONS[$opt]}"$'\t'"${OPT_FIXES[$opt]}"$'\t'"$status"$'\t'"${when:--}"$'\t'"$run"$'\t'"${notes:--}")
+  done
+
+  # Width of each column
+  for ((i = 0; i < ncol; i++)); do widths[i]=0; done
+  for line in "${rows[@]}"; do
+    IFS=$'\t' read -r -a cols <<< "$line"
+    for ((i = 0; i < ncol; i++)); do
+      [ "${#cols[i]}" -gt "${widths[i]}" ] && widths[i]=${#cols[i]}
     done
-    # MISA-2026-0005 needs an upgrade, not a patch
-    if [ "$UPGRADE_WARNING" = 1 ]; then show_upgrade_warning flash; fi
+  done
+  for ((i = 0; i < ncol; i++)); do
+    sep+=$(printf '%*s' "${widths[i]}" '' | tr ' ' '-')
+    [ "$i" -lt "$last" ] && sep+="-+-"
+  done
+
+  echo
+  echo "PATCH STATUS REPORT"
+  echo "Hostname:          $(hostname 2>/dev/null)"
+  echo "MiCollab version:  $MasVersion"
+  echo "Report date:       $(date '+%Y-%m-%d %H:%M')"
+  echo "Installer version: $SCRIPT_VERSION"
+  if [ "$UPGRADE_WARNING" = 1 ]; then
+    echo "MISA-2026-0005:    UPGRADE REQUIRED (all systems prior to 9.8.3.203 or 10.2.1.205)"
+  else
+    echo "MISA-2026-0005:    No upgrade required"
+  fi
+  echo
+  for ((w = 0; w < ${#rows[@]}; w++)); do
+    IFS=$'\t' read -r -a cols <<< "${rows[w]}"
+    line=""
+    for ((i = 0; i < last; i++)); do
+      line+=$(printf '%-*s | ' "${widths[i]}" "${cols[i]}")
+    done
+    echo "$line${cols[last]}"            # no padding on the last column
+    [ "$w" -eq 0 ] && echo "$sep"        # rule under the header row
+  done
+
+  # MISA-2026-0005 needs an upgrade, not a patch
+  [ "$UPGRADE_WARNING" = 1 ] && show_upgrade_warning flash
 }
 
-declare -A CVE_41714_ZIP=( [2]='9.7%20SP1%20patch.zip' [4]='9.8%20GA%20patch.zip' [6]='9.8%20SP1%20patch.zip' )
+# ============================================================================
+# 10. main
+# ============================================================================
+REPORT_ON_EXIT=0
+on_exit() {
+  local rc=$?
+  [ "$REPORT_ON_EXIT" = 1 ] && print_report
+  [ -n "$DIALOG_THEME" ] && rm -f "$DIALOG_THEME"
+  exit "$rc"
+}
 
-# From here on, print the status report however the script ends
-trap print_report EXIT
+main() {
+  trap on_exit EXIT
+  print_info "MiCollab Patch Installer v$SCRIPT_VERSION"
 
-# Nothing ticked (or Cancel): no changes, just the report of what's installed
-if [ -z "$CHOICES" ]; then
+  command -v dialog >/dev/null 2>&1 || die "dialog command could not be found, please install it to continue."
+
+  # MiCollab version
+  MasVersion=$(config getprop sysconfig MasVersion) || die "Failed to retrieve MasVersion"
+  [ -n "$MasVersion" ] || die "MasVersion is not set or empty"
+  print_success "MasVersion Detected as: $MasVersion"
+
+  # What Mitel recommends for this version (used by the menu and the report)
+  RECOMMENDED=$(recommended_for "$MasVersion")
+  UPGRADE_WARNING=0
+  needs_misa_2026_0005_upgrade "$MasVersion" && UPGRADE_WARNING=1
+  [ "$UPGRADE_WARNING" = 1 ] && show_upgrade_warning flash
+
+  check_all_options
+
+  get_term_size
+  setup_line_drawing
+  write_dialog_theme
+  choose_options
+
+  # From here on, print the status report however the script ends
+  REPORT_ON_EXIT=1
+
+  # Nothing ticked (or Cancel): no changes, just the report of what's installed
+  if [ -z "$CHOICES" ]; then
     print_info "No options selected. Nothing installed."
     exit 0
-fi
+  fi
 
-for CHOICE in $CHOICES; do
-    RPM_INSTALLED=0
-    CURRENT_CHOICE="$CHOICE"
+  for CURRENT_CHOICE in $CHOICES; do
+    install_option "$CURRENT_CHOICE"
+  done
+  CURRENT_CHOICE=""
 
-    # Check again right before installing (an earlier choice may have applied
-    # the same files, e.g. NPM-4630 is shared by options 4 and 6)
-    run_check "$CHOICE"
-    case $? in
-        0) print_info "Option $CHOICE is already installed. Skipping."
-           RUN_RESULT[$CHOICE]="Skipped (already installed)"; continue ;;
-        3) print_info "Option $CHOICE: a newer version (${CHECK_NEWER}) is already installed. Skipping, so it isn't downgraded."
-           RUN_RESULT[$CHOICE]="Skipped (newer installed)"; continue ;;
-    esac
+  restart_services
 
-    case $CHOICE in
-        2)
-            download_and_extract "https://github.com/uklad/Micollab-Script/raw/refs/heads/main/CVE-2024-41714/${CVE_41714_ZIP[2]}"
-            rename_and_copy_files
-            ;;
-        4|6)
-            # Install only the part(s) that are missing
-            if check_cve_41714 "$CHOICE"; then
-                print_info "CVE-2024-41714 (MISA-2024-0021) files already in place (option $CHOICE)"
-            else
-                download_and_extract "https://github.com/uklad/Micollab-Script/raw/refs/heads/main/CVE-2024-41714/${CVE_41714_ZIP[$CHOICE]}"
-                rename_and_copy_files
-            fi
-            if check_npm_4630; then
-                print_info "CVE-2024-35287 (MISA-2024-0023, NPM-4630) already in place (option $CHOICE)"
-            else
-                download_patch 'https://github.com/uklad/Micollab-Script/raw/refs/heads/main/CVE-2024-35287/NPM-4630_Fix_Patch_20.8.tar.gz'
-                run_patcher_NPM-4630
-            fi
-            ;;
-        1)
-            download_patch 'https://github.com/uklad/Micollab-Script/raw/refs/heads/main/CVE-2024-41713/security_CVE-2024-41713_MiCollab.tar.gz'
-            run_patcher_CVE-2024-41713
-            ;;
-        5)
-            # Mitel: the same awc-web-9.8.1.103 RPM patches all 9.8 GA - SP1FP2
-            # systems. patch.zip also holds the revert RPMs (9.8.1.102 for
-            # SP1FP2, 9.8.0.8 for GA/SP1), which are left in /tmp unused.
-            download_and_extract 'https://github.com/uklad/Micollab-Script/raw/refs/heads/main/CVE-2024-47223/patch.zip'
-            install_rpm 'awc-web-9.8.1.103-1.i386.rpm'
-            [ "$RPM_INSTALLED" = 1 ] && REBOOT_NEEDED=1
-            ;;
-        7)
-            download_and_extract 'https://github.com/uklad/Micollab-Script/raw/refs/heads/main/MISA-2026-0006/AWV-11157_FixPatch_MAS_9.8SP3FP1_10July26.zip'
-            install_rpm 'AWV-11157_FixPatch_MAS_9.8SP3FP1_10July26/awc-audio-newupg-9.8.3.202-2.i386.rpm'
-            [ "$RPM_INSTALLED" = 1 ] && AWV_RESTART_NEEDED=1
-            ;;
-        9)
-            download_and_extract 'https://github.com/uklad/Micollab-Script/raw/refs/heads/main/MISA-2026-0006/AWV-11157_FixPatch_MAS_10.2SP1FP2_14July26.zip'
-            # Mitel's 10.2.1.205 instructions use --oldpackage
-            install_rpm 'AWV-11157_FixPatch_MAS_10.2SP1FP2_14July26/awc-audio-newupg-10.3.0.7-1.x86_64.rpm' --oldpackage
-            [ "$RPM_INSTALLED" = 1 ] && AWV_RESTART_NEEDED=1
-            ;;
-        10)
-            download_and_extract 'https://github.com/uklad/Micollab-Script/raw/refs/heads/main/MISA-2026-0012/AWV-11322_FixPatch_MAS_10.3_HF1.zip'
-            install_rpm 'awc-audio-newupg-10.3.0.8-1.x86_64.rpm'
-            [ "$RPM_INSTALLED" = 1 ] && AWV_RESTART_NEEDED=1
-            ;;
-        3|8)
-            install_cs_patch "$CHOICE" || { RUN_RESULT[$CHOICE]="Skipped (wrong version)"; continue; }
-            ;;
-        11)
-            install_endpoint_block
-            case $? in
-                1) RUN_RESULT[11]="Skipped (wrong version)"; continue ;;
-                2) RUN_RESULT[11]="Skipped (not confirmed)"; continue ;;
-                3) RUN_RESULT[11]="Failed"; VERIFY_FAILED="$VERIFY_FAILED 11"; continue ;;
-            esac
-            ;;
-	*)
-            print_error "Invalid choice. Skipping."
-            RUN_RESULT[$CHOICE]="Skipped (invalid)"
-            continue
-            ;;
-    esac
-
-    verify_option "$CHOICE"
-done
-CURRENT_CHOICE=""
-
-# Restart AWV once, after all selected patches are installed
-if [ "$AWV_RESTART_NEEDED" = 1 ]; then
-    restart_awv_services || { AWV_RESTART_FAILED=1; AWV_SVC_FAILED=1; }
-elif [[ " $CHOICES " =~ \ (7|9|10)\  ]]; then
-    # An AWV patch (7/9/10) was selected but its RPM was already installed
-    print_info "AWV restart skipped: the selected AWV patch was already installed, so nothing changed"
-fi
-
-# Restart tomcat once if the CVE-2025-52914 patch was installed
-# (Mitel: no user impact restarting this service)
-if [ "$TOMCAT_RESTART_NEEDED" = 1 ]; then
-    print_info "Restarting tomcat"
-    if service tomcat restart </dev/null; then
-        print_success "tomcat restarted"
-    else
-        print_error "tomcat restart failed - run: service tomcat restart"
-        AWV_RESTART_FAILED=1
-    fi
-fi
-
-if [ "$REBOOT_NEEDED" = 1 ]; then
-    # Not done automatically: Mitel says to reboot when convenient to the customer
-    print_info "CVE-2024-47223 (MISA-2024-0028, option 5) needs a reboot to take effect. Reboot the MiCollab server when convenient."
-fi
-
-if [ -n "$VERIFY_FAILED" ]; then
-    print_error "These options could not be verified as installed:$VERIFY_FAILED (see errors above)"
-fi
-if [ "$AWV_RESTART_FAILED" = 1 ]; then
-    print_error "Patches installed, but a service restart needs checking (see errors above)"
-fi
-if [ -n "$VERIFY_FAILED" ] || [ "$AWV_RESTART_FAILED" = 1 ]; then
+  [ -n "$VERIFY_FAILED" ] && print_error "These options could not be verified as installed:$VERIFY_FAILED (see errors above)"
+  [ "$RESTART_FAILED" = 1 ] && print_error "Patches installed, but a service restart needs checking (see errors above)"
+  if [ -n "$VERIFY_FAILED" ] || [ "$RESTART_FAILED" = 1 ]; then
     exit 1
-fi
+  fi
+  print_success "Script completed successfully"
+}
 
-print_success "Script completed successfully"
+main "$@"
