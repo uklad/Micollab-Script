@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # MiCollab Patch Installer - bump this when the script changes
-SCRIPT_VERSION="2.3.1"
+SCRIPT_VERSION="2.4.0"
 
 # Function to print colorful messages
 print_info() {
@@ -646,6 +646,79 @@ for opt in 3 8; do
   check_cs "$opt"; mark_status "$opt" $? "CVE-2025-52914 (MISA-2025-0008)"
 done
 
+# --- Option 11: AWC Endpoint Block (MISA-2026-0012 mitigation, 10.2 / 10.3)
+# Mitel's MiCollab-10.3-AWC-Endpoint-Block-1.0 package. It blocks every AWV web
+# path in Apache and closes the AWV ports in the firewall, so AWV STOPS
+# WORKING. Only for sites that don't use AWV. Never preselected, and asks for
+# confirmation before installing. install.sh puts three templates under
+# templates-custom; they count as installed when all three match the package
+# (SHA256) and the "re-open" flag file is absent.
+EB_PKG="MiCollab-10.3-AWC-Endpoint-Block-1.0"
+EB_TGZ_SHA256="5478630a3ca3f8015c88d09a62ae4e199d62de0f6cbbfa82c7ca0ca7f8dd54e6"
+EB_DIR="/root"     # extracted here, so verify.sh / uninstall.sh stay on the server
+EB_OVERRIDE="/etc/awv-web-endpoints-enabled"
+declare -A EB_TEMPLATE_SHA256=(
+  ["/etc/e-smith/templates-custom/etc/httpd/conf/httpd.conf/VirtualHosts/26AWVBlockEndpoints"]='5076ec55c2e44439ef01bcc7e4f097bbf7791aa90569728f301841489fe31041'
+  ["/etc/e-smith/templates-custom/etc/httpd/conf/httpd.conf/99awcBlockEndpoints"]='1d7360da1fa2b3d30f3432b2c8fbed5177d6196c78c88d9b89ae633cd7344930'
+  ["/etc/e-smith/templates-custom/etc/rc.d/init.d/masq/90local_chk10BlockAWVPorts"]='920c3c422bff703db10725b60cddad2ab945c1d4c3d3942617f71b81a3d6c597'
+)
+check_endpoint_block() {
+  local f have=0
+  CHECK_WHEN=""; CHECK_MISSING=""
+  for f in "${!EB_TEMPLATE_SHA256[@]}"; do
+    if [ -f "$f" ] && [ "$(sha256sum < "$f" | awk '{print $1}')" = "${EB_TEMPLATE_SHA256[$f]}" ]; then
+      have=$((have+1)); [ -z "$CHECK_WHEN" ] && CHECK_WHEN=$(file_date "$f")
+    else
+      CHECK_MISSING+="${f##*/}, "
+    fi
+  done
+  [ "$have" -eq 0 ] && return 1
+  [ -e "$EB_OVERRIDE" ] && CHECK_MISSING+="block switched off ($EB_OVERRIDE exists), "
+  CHECK_MISSING="${CHECK_MISSING%, }"
+  [ -z "$CHECK_MISSING" ] && return 0
+  return 2
+}
+check_endpoint_block; mark_status 11 $? "AWV Endpoint Block (MISA-2026-0012 mitigation)"
+unpreselect 11   # service impacting: never ticked automatically, even if incomplete
+
+# Install option 11. Returns 0 = installed, 1 = wrong version,
+# 2 = not confirmed, 3 = install.sh reported a problem
+install_endpoint_block() {
+  local flags=() rc
+  case "$MasVersion" in
+    10.3.*) ;;
+    10.2.*) flags=(--force)   # Mitel: on 10.2.x run ./install.sh --force
+            print_info "MiCollab 10.2: running the Endpoint Block install with --force, as Mitel's notes say" ;;
+    *)      print_error "The AWV Endpoint Block is for MiCollab 10.2 / 10.3 only (this server: $MasVersion). Skipping."
+            return 1 ;;
+  esac
+
+  if ! dialog --colors --title " AWV Endpoint Block - DISABLES AWV " --defaultno --yesno \
+"\Zb\Z1This makes AWV (Audio, Web and Video Conferencing) STOP WORKING.\Zn\n\n- AWV web portal, web client, join links and documents are blocked\n- AWV audio conferencing stops (SIP / RTP ports are closed)\n- Apache restarts once: MiCollab web pages and clients drop for a few seconds\n\nOnly install this on sites that do NOT use AWV. Take a backup first.\nTo undo: cd $EB_DIR/$EB_PKG && ./uninstall.sh\n\nInstall the AWV Endpoint Block now?" 18 90 \
+       </dev/tty 2>/dev/null; then
+    clear
+    print_info "AWV Endpoint Block not confirmed. Skipping."
+    return 2
+  fi
+  clear
+
+  download_patch "https://github.com/uklad/Micollab-Script/raw/refs/heads/main/MISA-2026-0012/$EB_PKG.tar.gz"
+  if [ "$(sha256sum < "$EB_PKG.tar.gz" | awk '{print $1}')" != "$EB_TGZ_SHA256" ]; then
+    print_error "Checksum mismatch for $EB_PKG.tar.gz. Not installing."
+    exit 1
+  fi
+  print_success "Checksum verified for $EB_PKG.tar.gz"
+  tar -xzf "$EB_PKG.tar.gz" -C "$EB_DIR" || { print_error "Failed to extract $EB_PKG.tar.gz to $EB_DIR"; exit 1; }
+  print_info "Running Mitel's install.sh${flags[*]:+ ${flags[*]}} (from $EB_DIR/$EB_PKG)"
+  ( cd "$EB_DIR/$EB_PKG" && ./install.sh "${flags[@]}" </dev/null )
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    print_error "Endpoint Block install.sh reported a problem (exit $rc). See /var/log/awc-endpoint-block-patch.log"
+    return 3
+  fi
+  print_success "AWV Endpoint Block installed: AWV is now blocked"
+}
+
 # Menu labels, one per option, in version order (by the first version each
 # option applies to)
 MENU_LABELS=(
@@ -659,6 +732,7 @@ MENU_LABELS=(
   [8]="10.0 (10.0.x.x) CVE-2025-52914 (MISA-2025-0008)"
   [9]="10.2 SP1FP2 (10.2.1.205) MISA-2026-0006"
   [10]="10.3 (10.3.0.18) MISA-2026-0012 (CVE-2026-133275, 133303, 133311, 133323, 133324)"
+  [11]="10.2 / 10.3 AWV Endpoint Block (MISA-2026-0012 mitigation) - ** DISABLES AWV - only if AWV is not used **"
 )
 
 # Colour each item (dialog --colors: \Zb bold, \Z1 red, \Z2 green, \Z3 yellow,
@@ -667,7 +741,7 @@ MENU_LABELS=(
 #   red    = recommended for this version, or only partly installed (ticked)
 #   yellow = not required for this version
 MENU_ITEMS=()
-for opt in 1 2 3 4 5 6 7 8 9 10; do
+for opt in 1 2 3 4 5 6 7 8 9 10 11; do
   if [ -n "${PARTIAL[$opt]}" ]; then
     colour='\Zb\Z1'; state=on
   elif [ -n "${TAG[$opt]}" ]; then
@@ -677,6 +751,7 @@ for opt in 1 2 3 4 5 6 7 8 9 10; do
   else
     colour='\Zb\Z3'; state=off
   fi
+  [ "$opt" = 11 ] && state=off   # option 11 disables AWV: never ticked for you
   MENU_ITEMS+=("$opt" "${colour}${MENU_LABELS[$opt]}${TAG[$opt]}\\Zn" "$state")
 done
 
@@ -718,7 +793,7 @@ EOF
 MENU_WARNING=""
 [ "$UPGRADE_WARNING" = 1 ] && MENU_WARNING="\n\Zb\Zr\Z1 WARNING: MiCollab $MasVersion must be UPGRADED to address MISA-2026-0005 (all systems prior to 9.8.3.203 or 10.2.1.205) \Zn"
 CHOICES=$(DIALOGRC="$DIALOG_THEME" dialog --colors --backtitle "MiCollab Patch Installer v$SCRIPT_VERSION" --title " Patch Selector v$SCRIPT_VERSION - MiCollab $MasVersion " --checklist \
-"Choose the patch version(s): Micollab Version Detected : $MasVersion\n\Zb\Z1Red\Zn = recommended or incomplete (preselected)   \Zb\Z2Green\Zn = already installed   \Zb\Z3Yellow\Zn = not required for this version$MENU_WARNING" 23 150 10 \
+"Choose the patch version(s): Micollab Version Detected : $MasVersion\n\Zb\Z1Red\Zn = recommended or incomplete (preselected)   \Zb\Z2Green\Zn = already installed   \Zb\Z3Yellow\Zn = not required for this version$MENU_WARNING" 24 150 11 \
     "${MENU_ITEMS[@]}" \
     3>&1 1>&2 2>&3 3>&-)
 rm -f "$DIALOG_THEME"
@@ -734,6 +809,7 @@ run_check() {
         4|6)       check_41714_and_4630 "$1" ;;
         5|7|9|10)  check_rpm "$1" ;;
         3|8)       check_cs "$1" ;;
+        11)        check_endpoint_block ;;
         *)         return 1 ;;
     esac
 }
@@ -772,7 +848,7 @@ print_report() {
 
     # Rows are tab-separated here, then padded to column widths below
     rows=("Option"$'\t'"Patch"$'\t'"Status"$'\t'"Installed on"$'\t'"This run"$'\t'"Notes")
-    for opt in 1 2 3 4 5 6 7 8 9 10; do
+    for opt in 1 2 3 4 5 6 7 8 9 10 11; do
         selected=0; [[ " $CHOICES " == *" $opt "* ]] && selected=1
         run_check "$opt"
         case $? in
@@ -792,6 +868,13 @@ print_report() {
             "Newer version installed") notes="${RPM_NAME[$opt]}-$CHECK_NEWER" ;;
             "Not installed")           notes="Recommended for $MasVersion" ;;
         esac
+        # Option 11 is an optional mitigation, not a patch
+        if [ "$opt" = 11 ]; then
+            case "$status" in
+                Installed) notes="AWV is blocked (uninstall: $EB_DIR/$EB_PKG/uninstall.sh)" ;;
+                "Not required") case "$MasVersion" in 10.2.*|10.3.*) status="Not installed"; notes="Optional: only for sites that do not use AWV" ;; esac ;;
+            esac
+        fi
         if [ "$opt" = 5 ] && [ "${RUN_RESULT[5]}" = "Installed" ]; then
             notes="${notes:+$notes; }Reboot required"
         fi
@@ -927,6 +1010,14 @@ for CHOICE in $CHOICES; do
             ;;
         3|8)
             install_cs_patch "$CHOICE" || { RUN_RESULT[$CHOICE]="Skipped (wrong version)"; continue; }
+            ;;
+        11)
+            install_endpoint_block
+            case $? in
+                1) RUN_RESULT[11]="Skipped (wrong version)"; continue ;;
+                2) RUN_RESULT[11]="Skipped (not confirmed)"; continue ;;
+                3) RUN_RESULT[11]="Failed"; VERIFY_FAILED="$VERIFY_FAILED 11"; continue ;;
+            esac
             ;;
 	*)
             print_error "Invalid choice. Skipping."

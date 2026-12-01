@@ -1,5 +1,5 @@
 # Micollab Patch Installer
-A bash script (v2.3.1) that checks which Mitel security patches a MiCollab server needs, applies the ones you choose, and verifies them. It covers CVE-2024-35287 (MISA-2024-0023), CVE-2024-41713 (MISA-2024-0029), CVE-2024-41714 (MISA-2024-0021), CVE-2024-47223 (MISA-2024-0028), CVE-2025-52914 (MISA-2025-0008), MISA-2026-0006 and MISA-2026-0012 (CVE-2026-133275, CVE-2026-133303, CVE-2026-133311, CVE-2026-133323, CVE-2026-133324) on MiCollab 6.0 - 10.3.
+A bash script (v2.4.0) that checks which Mitel security patches a MiCollab server needs, applies the ones you choose, and verifies them. It covers CVE-2024-35287 (MISA-2024-0023), CVE-2024-41713 (MISA-2024-0029), CVE-2024-41714 (MISA-2024-0021), CVE-2024-47223 (MISA-2024-0028), CVE-2025-52914 (MISA-2025-0008), MISA-2026-0006 and MISA-2026-0012 (CVE-2026-133275, CVE-2026-133303, CVE-2026-133311, CVE-2026-133323, CVE-2026-133324) on MiCollab 6.0 - 10.3.
 
 ## What it does
 1. **Detects the MiCollab version** (`config getprop sysconfig MasVersion`) and ticks the patches Mitel recommends for it.
@@ -17,7 +17,7 @@ A bash script (v2.3.1) that checks which Mitel security patches a MiCollab serve
 - **It doesn't revert patches.** Reverting is manual; the steps for each patch are in [More notes](#more-notes).
 - **It doesn't reboot the server.** CVE-2024-47223 (MISA-2024-0028, option 5) needs a reboot, and the script reminds you at the end.
 - **It doesn't upgrade MiCollab.** Where Mitel only offers an upgrade for your version (e.g. MISA-2026-0006 on 10.0 - 10.2 other than 10.2.1.205), you need to upgrade instead.
-- **It doesn't apply the MBG or Server Manager mitigations** in Mitel's advisories, such as disabling the AWV proxy rule.
+- **It doesn't apply the MBG or Server Manager mitigations** in Mitel's advisories, such as disabling the AWV proxy rule. The one exception is the AWV Endpoint Block (option 11), which you have to tick and confirm yourself.
 - **It doesn't answer Mitel's own prompts for you.** Options 1, 4 and 6 run a Mitel `patcher.sh` that asks whether to run maintenance from Hard Disk: answer **N**.
 - **It doesn't make a backup.** Take an MSL backup before running it, as Mitel advises.
 
@@ -62,6 +62,8 @@ The first line the script prints (and the menu title) shows which version you go
 | 10.3.0.18 | 10 |
 | Any other version | none |
 
+Option 11 (AWV Endpoint Block) is never preselected, on any version.
+
 For MiCollab 6.0 - 9.6 and MiVB-X, manually select **option 1** for the CVE-2024-41713 (MISA-2024-0029) patch (it is only auto-preselected on the versions listed above).
 
 ## Menu options
@@ -80,6 +82,7 @@ Options are listed in version order, by the first version each one applies to.
 | 8 | 10.0 (10.0.x.x) - CVE-2025-52914 (MISA-2025-0008) |
 | 9 | 10.2 SP1FP2 (10.2.1.205) - MISA-2026-0006 |
 | 10 | 10.3 (10.3.0.18) - MISA-2026-0012 (CVE-2026-133275, CVE-2026-133303, CVE-2026-133311, CVE-2026-133323, CVE-2026-133324) |
+| 11 | 10.2 / 10.3 AWV Endpoint Block - MISA-2026-0012 mitigation — **disables AWV; only for sites that don't use AWV** |
 
 ## Notes
 - Requires `curl` (used to download the script and the patch files).
@@ -96,6 +99,7 @@ Before the menu opens, every option is checked against what its patch actually c
 | 4, 6 | + CVE-2024-35287 (MISA-2024-0023, NPM-4630) | The latest Revision entry is `NPM-4630 - Server Console escape to bash as root.` and `/usr/vm/bin/startnpm` matches the patched file by MD5 |
 | 5, 7, 9, 10 | RPMs | The exact package version is installed, **or a newer version** of the same package is (shown as `[NEWER x INSTALLED]`; the option is skipped so the package is never downgraded) |
 | 3, 8 | CVE-2025-52914 (MISA-2025-0008) | The live `ChangeSettingsPortlet.jar` matches the patched jar by MD5 |
+| 11 | AWV Endpoint Block | All three templates that Mitel's `install.sh` puts under `/etc/e-smith/templates-custom` (`26AWVBlockEndpoints`, `99awcBlockEndpoints`, `90local_chk10BlockAWVPorts`) match the package by SHA256, and `/etc/awv-web-endpoints-enabled` (Mitel's "temporarily re-open" flag) does not exist. If the flag exists, the option shows as incomplete but is still not ticked |
 
 Menu colours:
 - **Green:** installed, with the date (e.g. `[INSTALLED 2026-11-17]`), or superseded by a newer version. Not ticked, and skipped if you tick it.
@@ -113,21 +117,22 @@ PATCH STATUS REPORT
 Hostname:          mcollab01
 MiCollab version:  9.8.1.5
 Report date:       2026-11-24 11:56
-Installer version: 2.3.1
+Installer version: 2.4.0
 MISA-2026-0005:    UPGRADE REQUIRED (all systems prior to 9.8.3.203 or 10.2.1.205)
 
-Option | Patch                                                                                               | Status        | Installed on     | This run     | Notes
--------+-----------------------------------------------------------------------------------------------------+---------------+------------------+--------------+------------------------
-1      | 6.0 to 9.8 SP2 + MiVB-X (6.0.206.0 - 9.8.2.12) CVE-2024-41713 (MISA-2024-0029)                      | Installed     | 2024-12-13 09:15 | Not selected | -
-2      | 9.7 SP1 (9.7.1.13) CVE-2024-41714 (MISA-2024-0021)                                                  | Not required  | -                | Not selected | -
-3      | 9.8 (9.8.x.x below 9.8.3.103) CVE-2025-52914 (MISA-2025-0008)                                       | Not installed | -                | Not selected | Recommended for 9.8.1.5
-4      | 9.8 GA (9.8.0.33) CVE-2024-41714 (MISA-2024-0021) & CVE-2024-35287 (MISA-2024-0023)                 | Not required  | -                | Not selected | -
-5      | 9.8 GA to 9.8 SP1FP2 (9.8.0.33 - 9.8.1.201) CVE-2024-47223 (MISA-2024-0028) - ** Reboot Required ** | Installed     | 2024-11-17 10:40 | Not selected | -
-6      | 9.8 SP1 (9.8.1.5) CVE-2024-41714 (MISA-2024-0021) & CVE-2024-35287 (MISA-2024-0023)                 | Not installed | -                | Not selected | Recommended for 9.8.1.5
-7      | 9.8 SP3FP1 (9.8.3.203) MISA-2026-0006                                                               | Not required  | -                | Not selected | -
-8      | 10.0 (10.0.x.x) CVE-2025-52914 (MISA-2025-0008)                                                     | Not required  | -                | Not selected | -
-9      | 10.2 SP1FP2 (10.2.1.205) MISA-2026-0006                                                             | Not required  | -                | Not selected | -
-10     | 10.3 (10.3.0.18) MISA-2026-0012 (CVE-2026-133275, 133303, 133311, 133323, 133324)                   | Not required  | -                | Not selected | -
+Option | Patch                                                                                                     | Status        | Installed on     | This run     | Notes
+-------+-----------------------------------------------------------------------------------------------------------+---------------+------------------+--------------+------------------------
+1      | 6.0 to 9.8 SP2 + MiVB-X (6.0.206.0 - 9.8.2.12) CVE-2024-41713 (MISA-2024-0029)                            | Installed     | 2024-12-13 09:15 | Not selected | -
+2      | 9.7 SP1 (9.7.1.13) CVE-2024-41714 (MISA-2024-0021)                                                        | Not required  | -                | Not selected | -
+3      | 9.8 (9.8.x.x below 9.8.3.103) CVE-2025-52914 (MISA-2025-0008)                                             | Not installed | -                | Not selected | Recommended for 9.8.1.5
+4      | 9.8 GA (9.8.0.33) CVE-2024-41714 (MISA-2024-0021) & CVE-2024-35287 (MISA-2024-0023)                       | Not required  | -                | Not selected | -
+5      | 9.8 GA to 9.8 SP1FP2 (9.8.0.33 - 9.8.1.201) CVE-2024-47223 (MISA-2024-0028) - ** Reboot Required **       | Installed     | 2024-11-17 10:40 | Not selected | -
+6      | 9.8 SP1 (9.8.1.5) CVE-2024-41714 (MISA-2024-0021) & CVE-2024-35287 (MISA-2024-0023)                       | Not installed | -                | Not selected | Recommended for 9.8.1.5
+7      | 9.8 SP3FP1 (9.8.3.203) MISA-2026-0006                                                                     | Not required  | -                | Not selected | -
+8      | 10.0 (10.0.x.x) CVE-2025-52914 (MISA-2025-0008)                                                           | Not required  | -                | Not selected | -
+9      | 10.2 SP1FP2 (10.2.1.205) MISA-2026-0006                                                                   | Not required  | -                | Not selected | -
+10     | 10.3 (10.3.0.18) MISA-2026-0012 (CVE-2026-133275, 133303, 133311, 133323, 133324)                         | Not required  | -                | Not selected | -
+11     | 10.2 / 10.3 AWV Endpoint Block (MISA-2026-0012 mitigation) - ** DISABLES AWV - only if AWV is not used ** | Not required  | -                | Not selected | -
 ```
 
 - **Rows:** one for every option (1 - 10), including the ones this version doesn't need, which show as `Not required`.
@@ -166,5 +171,12 @@ Columns are separated by ` | `. To split the table into spreadsheet columns, pas
   rpm -Uvh --noscripts --oldpackage awc-audio-newupg-10.3.0.7-1.x86_64.rpm
   ```
 - Systems on MiCollab 10.2 or earlier should upgrade to 10.3 (10.3.0.18) before applying the MISA-2026-0012 patch.
+- **Option 11 (AWV Endpoint Block, MISA-2026-0012 mitigation)** installs Mitel's `MiCollab-10.3-AWC-Endpoint-Block-1.0` package. It is for sites that **do not use AWV**, and it **makes AWV stop working**:
+  - Apache returns 403 for every AWV web path (`/awc/`, `/awcuser/`, `/awv/`, `/call/`, `/wd/` and others) on every Apache port.
+  - The firewall closes the AWV ports, including 4443 and the SIP/RTP ports, so AWV audio conferencing stops too.
+  - Apache is restarted once, so MiCollab web pages and clients drop for a few seconds.
+
+  The option is never ticked automatically, and after you tick it the script asks you to confirm (the default answer is No). It runs only on 10.3.x, and on 10.2.x with `--force` as Mitel's notes say; on other versions it is skipped. The script checks the download's SHA256, extracts it to `/root/MiCollab-10.3-AWC-Endpoint-Block-1.0` and runs Mitel's `install.sh`, which checks its own files, backs up the configuration, and ends by running `verify.sh`. If `install.sh` reports a problem, the script exits with an error. Mitel's log is `/var/log/awc-endpoint-block-patch.log`.
+- **To check option 11** at any time: `cd /root/MiCollab-10.3-AWC-Endpoint-Block-1.0 && ./verify.sh`. **To undo it** and re-enable AWV: `cd /root/MiCollab-10.3-AWC-Endpoint-Block-1.0 && ./uninstall.sh` (this restarts Apache again). Mitel's `README.txt` in that folder also covers manual removal and temporarily re-opening AWV.
 - **Options 3 and 8 (CVE-2025-52914 / MISA-2025-0008)** replace `ChangeSettingsPortlet.jar` in `/var/lib/tomcat7/webapps/ChangeSettingsPortlet/WEB-INF/lib` (9.8, option 3) or `/var/lib/tomcat9/...` (10.0, option 8). The original is renamed to `ChangeSettingsPortlet.jar.old` (an existing `.old` is kept), the patched jar's MD5 is verified before it is copied in, and tomcat is restarted once at the end (Mitel: no user impact). The patch counts as applied when the installed jar's MD5 matches the patched jar; the date shown is the jar's modification time. If the lib folder for the option doesn't exist (wrong option for this version), it is skipped with an error. The issue is fixed without a patch in 9.8 SP3 FP1 (9.8.3.103) and 10.1 (10.1.0.10) and later.
 - **To revert option 3 or 8**, in the lib folder above rename `ChangeSettingsPortlet.jar` to `ChangeSettingsPortlet.jar.new`, rename `ChangeSettingsPortlet.jar.old` to `ChangeSettingsPortlet.jar`, then run `service tomcat restart` (reverting is manual and not done by the script).
