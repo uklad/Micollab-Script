@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # MiCollab Patch Installer - bump this when the script changes
-SCRIPT_VERSION="2.3.0"
+SCRIPT_VERSION="2.3.1"
 
 # Function to print colorful messages
 print_info() {
@@ -658,7 +658,7 @@ MENU_LABELS=(
   [7]="9.8 SP3FP1 (9.8.3.203) MISA-2026-0006"
   [8]="10.0 (10.0.x.x) CVE-2025-52914 (MISA-2025-0008)"
   [9]="10.2 SP1FP2 (10.2.1.205) MISA-2026-0006"
-  [10]="10.3 (10.3.0.18) MISA-2026-0012"
+  [10]="10.3 (10.3.0.18) MISA-2026-0012 (CVE-2026-133275, 133303, 133311, 133323, 133324)"
 )
 
 # Colour each item (dialog --colors: \Zb bold, \Z1 red, \Z2 green, \Z3 yellow,

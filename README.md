@@ -1,5 +1,5 @@
 # Micollab Patch Installer
-A bash script (v2.3.0) that checks which Mitel security patches a MiCollab server needs, applies the ones you choose, and verifies them. It covers CVE-2024-35287 (MISA-2024-0023), CVE-2024-41713 (MISA-2024-0029), CVE-2024-41714 (MISA-2024-0021), CVE-2024-47223 (MISA-2024-0028), CVE-2025-52914 (MISA-2025-0008), MISA-2026-0006 and MISA-2026-0012 on MiCollab 6.0 - 10.3.
+A bash script (v2.3.1) that checks which Mitel security patches a MiCollab server needs, applies the ones you choose, and verifies them. It covers CVE-2024-35287 (MISA-2024-0023), CVE-2024-41713 (MISA-2024-0029), CVE-2024-41714 (MISA-2024-0021), CVE-2024-47223 (MISA-2024-0028), CVE-2025-52914 (MISA-2025-0008), MISA-2026-0006 and MISA-2026-0012 (CVE-2026-133275, CVE-2026-133303, CVE-2026-133311, CVE-2026-133323, CVE-2026-133324) on MiCollab 6.0 - 10.3.
 
 ## What it does
 1. **Detects the MiCollab version** (`config getprop sysconfig MasVersion`) and ticks the patches Mitel recommends for it.
@@ -79,7 +79,7 @@ Options are listed in version order, by the first version each one applies to.
 | 7 | 9.8 SP3FP1 (9.8.3.203) - MISA-2026-0006 |
 | 8 | 10.0 (10.0.x.x) - CVE-2025-52914 (MISA-2025-0008) |
 | 9 | 10.2 SP1FP2 (10.2.1.205) - MISA-2026-0006 |
-| 10 | 10.3 (10.3.0.18) - MISA-2026-0012 (MTLVULN-1861, 1862, 1863, 1864, 1877) |
+| 10 | 10.3 (10.3.0.18) - MISA-2026-0012 (CVE-2026-133275, CVE-2026-133303, CVE-2026-133311, CVE-2026-133323, CVE-2026-133324) |
 
 ## Notes
 - Requires `curl` (used to download the script and the patch files).
@@ -113,7 +113,7 @@ PATCH STATUS REPORT
 Hostname:          mcollab01
 MiCollab version:  9.8.1.5
 Report date:       2026-11-24 11:56
-Installer version: 2.3.0
+Installer version: 2.3.1
 MISA-2026-0005:    UPGRADE REQUIRED (all systems prior to 9.8.3.203 or 10.2.1.205)
 
 Option | Patch                                                                                               | Status        | Installed on     | This run     | Notes
@@ -127,7 +127,7 @@ Option | Patch                                                                  
 7      | 9.8 SP3FP1 (9.8.3.203) MISA-2026-0006                                                               | Not required  | -                | Not selected | -
 8      | 10.0 (10.0.x.x) CVE-2025-52914 (MISA-2025-0008)                                                     | Not required  | -                | Not selected | -
 9      | 10.2 SP1FP2 (10.2.1.205) MISA-2026-0006                                                             | Not required  | -                | Not selected | -
-10     | 10.3 (10.3.0.18) MISA-2026-0012                                                                     | Not required  | -                | Not selected | -
+10     | 10.3 (10.3.0.18) MISA-2026-0012 (CVE-2026-133275, 133303, 133311, 133323, 133324)                   | Not required  | -                | Not selected | -
 ```
 
 - **Rows:** one for every option (1 - 10), including the ones this version doesn't need, which show as `Not required`.
