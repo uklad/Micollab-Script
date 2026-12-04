@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- README: new "Advisories not covered" section, from a check against Mitel's advisory list on 2026-12-04. It lists MISA-2026-0002 and MISA-2024-0027 (Mitel patches not in the script), the upgrade-only advisories, and the OS / library advisories.
+
 ## 3.0.0
 - **Menu works in PuTTY:**
   - Borders use Unicode box characters on a UTF-8 locale (`NCURSES_NO_UTF8_ACS=1`), and ASCII otherwise. This replaces the `lqqqk` / `x` characters PuTTY showed.

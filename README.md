@@ -20,6 +20,8 @@ It covers MiCollab 6.0 to 10.3:
 | MISA-2026-0012 | CVE-2026-133275, CVE-2026-133303, CVE-2026-133311, CVE-2026-133323, CVE-2026-133324 | 10, plus the optional mitigation in 11 |
 | MISA-2026-0005 | - | No patch; the script warns when the server must be upgraded |
 
+See [Advisories not covered](#advisories-not-covered) for the MiCollab advisories the script has no option for.
+
 ## Contents
 - [Quick start](#quick-start)
 - [Requirements](#requirements)
@@ -29,6 +31,7 @@ It covers MiCollab 6.0 to 10.3:
 - [Options](#options)
 - [Preselection by version](#preselection-by-version)
 - [MISA-2026-0005 upgrade warning](#misa-2026-0005-upgrade-warning)
+- [Advisories not covered](#advisories-not-covered)
 - [Installed checks](#installed-checks)
 - [Status report](#status-report)
 - [Notes per option: install, check, revert](#notes-per-option-install-check-revert)
@@ -164,6 +167,32 @@ All MiCollab systems before **9.8.3.203** (9.x and earlier) or **10.2.1.205** (1
 - flashes the warning again after the report.
 
 The flashing works by redrawing the text, so it shows even where the terminal's own blinking is turned off, as it is in PuTTY by default.
+
+## Advisories not covered
+Checked against [Mitel's security advisories](https://www.mitel.com/support/security-advisories) on 2026-12-04. The script has no option for these MiCollab advisories. Every version they affect is older than 9.8.3.203 / 10.2.1.205, so the script already shows the [MISA-2026-0005 upgrade warning](#misa-2026-0005-upgrade-warning) on those servers. Upgrading fixes all of them.
+
+**Mitel has a patch, but it isn't in this script.** Get the patch from the KB article if the server can't be upgraded yet:
+
+| Advisory | CVE | Issue | Affected | Mitel's patch is for | KB article |
+|---|---|---|---|---|---|
+| MISA-2026-0002 | CVE requested | AWV SQL injection and privilege escalation (critical) | 10.2.0.24 and earlier | 9.8.0.33 - 9.8.3.103 and 10.0.0.26 - 10.2.0.24 | KB000127339 |
+| MISA-2024-0027 | CVE-2024-47912 | AWV authentication bypass: conference recordings can be listened to or deleted (high) | 9.8.1.201 and earlier | 9.7 and later | KB000116491 |
+
+**Fixed only by upgrading (no patch):**
+
+| Advisory | CVE | Issue | Fixed in |
+|---|---|---|---|
+| MISA-2024-0029 | CVE-2024-55550 | Local file read (low) | Mostly mitigated in 9.8.2.12 |
+| MISA-2024-0026 | CVE-2024-47189 | AWV API SQL injection | 9.8.2.12 |
+| MISA-2024-0025 | CVE-2024-47224 | AWV CRLF injection | 9.8.2.12 |
+| 24-0022 | CVE-2024-41712 | Web Conferencing command injection | Later than 9.8.1.5 |
+| 24-0015, 24-0016 | CVE-2024-35314, CVE-2024-35315 | Desktop client argument injection / privilege escalation | Later than 9.7.1.110 |
+| 24-0013, 24-0014 | CVE-2024-35285, CVE-2024-35286 | NPM command injection / SQL injection | Later than 9.8.0.33 |
+
+**Operating-system and library advisories:**
+- MISA-2026-0003 and MISA-2026-0004 (Linux kernel) affect MiCollab 10.x. The fix is an OS update, see KB000127609 and KB000127880.
+- MISA-2026-0014 (OpenJDK): Mitel is still investigating MiCollab.
+- MISA-2026-0008 (PHP) and MISA-2026-0010 (Brotli): MiCollab is not affected.
 
 ## Installed checks
 Every option is checked before the menu opens. The same check runs again just before an option is installed, so a patch applied by an earlier choice isn't applied twice. It runs once more afterwards to **verify** the install.
