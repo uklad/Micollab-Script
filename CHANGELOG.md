@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 3.1.0
+- **Option 12: MiCollab Lockdown (MISA-2026-0015).** Runs Mitel's hardening script `micollab-lockdown_V1.0` (package V1.1, KB000129466) on 10.3.0.18, following its README:
+  - Checks first (what the separate `lockdown_prep.sh` did): the version, that option 10 (the MISA-2026-0012 patch) is installed, the AWV Endpoint Block's `verify.sh` if it is installed, the package checksums. It also saves backup copies and the original Connection Point setting.
+  - Asks for the settings in dialogs: topology, the MBG address(es) (with the MBG cluster nodes and top client sources as hints), level, trusted hosts, extra LAN networks, and native chat mode.
+  - Shows the lockdown's preview, asks for confirmation (default No), then installs. The install ends with the lockdown's own self-test.
+  - Never ticked for you, like option 11. Its installed check reads the lockdown's configuration db record, template fragments, enforce hook and live rules.
 - README: new "Advisories not covered" section, from a check against Mitel's advisory list on 2026-12-04. It lists MISA-2026-0002 and MISA-2024-0027 (Mitel patches not in the script), the upgrade-only advisories, and the OS / library advisories.
 
 ## 3.0.0

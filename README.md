@@ -1,6 +1,6 @@
 # MiCollab Patch Installer
 
-A bash script (v3.0.0) for Mitel MiCollab servers. It:
+A bash script (v3.1.0) for Mitel MiCollab servers. It:
 
 - checks which Mitel security patches the server needs,
 - installs the ones you tick,
@@ -18,6 +18,7 @@ It covers MiCollab 6.0 to 10.3:
 | MISA-2025-0008 | CVE-2025-52914 | 3, 8 |
 | MISA-2026-0006 | - | 7, 9 |
 | MISA-2026-0012 | CVE-2026-133275, CVE-2026-133303, CVE-2026-133311, CVE-2026-133323, CVE-2026-133324 | 10, plus the optional mitigation in 11 |
+| MISA-2026-0015 | - (actively exploited; no patch yet) | 12: Mitel's MiCollab Lockdown hardening script, 10.3.0.18 only |
 | MISA-2026-0005 | - | No patch; the script warns when the server must be upgraded |
 
 See [Advisories not covered](#advisories-not-covered) for the MiCollab advisories the script has no option for.
@@ -47,7 +48,7 @@ GitHub caches the raw file for up to 5 minutes, so straight after a change you m
 ```
 curl -fsSL "https://raw.githubusercontent.com/uklad/Micollab-Script/main/script.sh?$(date +%s)" | bash
 ```
-The first line the script prints shows which version you got, e.g. `MiCollab Patch Installer v3.0.0`. The menu title shows it too.
+The first line the script prints shows which version you got, e.g. `MiCollab Patch Installer v3.1.0`. The menu title shows it too.
 
 To only see what's installed, run it and press **Cancel** (or tick nothing). Nothing is changed, and you still get the [status report](#status-report).
 
@@ -55,7 +56,8 @@ To only see what's installed, run it and press **Cancel** (or tick nothing). Not
 - Run as **root** on the MiCollab server.
 - `dialog` for the menu. The script stops with an error if it isn't installed.
 - `curl` to download the patch files from this repository, so the server needs HTTPS access to `github.com`.
-- A **maintenance window** for options 7, 9, 10 and 11. They restart AWV or Apache (see [Notes per option](#notes-per-option-install-check-revert)).
+- A **maintenance window** for options 7, 9, 10, 11 and 12. They restart AWV, Apache or the firewall (see [Notes per option](#notes-per-option-install-check-revert)).
+- For option 12: the network details Mitel's lockdown needs (topology, the external MBG's LAN address, trusted hosts). The script asks for them.
 
 ## What it does
 1. **Detects the MiCollab version** (`config getprop sysconfig MasVersion`) and works out which patches Mitel recommends for it.
@@ -73,13 +75,14 @@ To only see what's installed, run it and press **Cancel** (or tick nothing). Not
 - **It doesn't revert patches.** You revert by hand; the steps are in [Notes per option](#notes-per-option-install-check-revert).
 - **It doesn't reboot.** Option 5 needs a reboot, and the script reminds you at the end.
 - **It doesn't upgrade MiCollab.** Where Mitel only offers an upgrade, you have to upgrade instead. This covers MISA-2026-0005, and MISA-2026-0006 on 10.0 - 10.2 other than 10.2.1.205.
-- **It doesn't apply the MBG or Server Manager mitigations** in Mitel's advisories. The only exception is the AWV Endpoint Block (option 11), which you must tick and confirm yourself.
+- **It doesn't apply the MBG or Server Manager mitigations** in Mitel's advisories, or the network-level mitigations for versions older than 10.3.0.18 (MISA-2026-0015 "Option B"). The exceptions are the AWV Endpoint Block (option 11) and the MiCollab Lockdown (option 12), which you must tick and confirm yourself.
+- **It doesn't check for signs of compromise.** MISA-2026-0015 asks you to check logs and alerts for exploitation **before** applying any mitigation; do that first.
 - **It doesn't answer Mitel's prompts for you.** Options 1, 4 and 6 run Mitel's `patcher.sh`, which asks whether to run maintenance from Hard Disk: answer **N**.
 - **It doesn't take a backup.** Take an MSL backup first, as Mitel advises.
 
 ## The menu
 ```
-+------------------ Patch Selector v3.0.0 - MiCollab 9.8.1.5 ------------------+
++------------------ Patch Selector v3.1.0 - MiCollab 9.8.1.5 ------------------+
 | Space = tick / untick     Enter = install the ticked options                  |
 | Red = recommended / incomplete   Green = installed   Yellow = not required    |
 | Cyan = optional                                                               |
@@ -99,7 +102,7 @@ Each row starts with the option's status, then the MiCollab versions it is for, 
 - **Red** - recommended for this version, or **incomplete**. These are ticked for you.
 - **Green** - installed (with the date), or a newer version is installed. These are skipped if you tick them.
 - **Yellow** - not required for this version.
-- **Cyan** - optional: the AWV Endpoint Block (option 11) on 10.2 / 10.3. It is never ticked for you.
+- **Cyan** - optional: the AWV Endpoint Block (option 11) on 10.2 / 10.3, and the MiCollab Lockdown (option 12) on 10.3.0.18. They are never ticked for you.
 
 **Size:** the menu fits itself to the terminal and is as wide as the window allows. It works in a standard 80 x 24 PuTTY window, where the list scrolls if needed.
 
@@ -134,6 +137,7 @@ The theme is written to a temporary file and passed to dialog with `DIALOGRC` ju
 | 9 | 10.2.1.205 (10.2 SP1 FP2) | MISA-2026-0006 | **Restarts AWV** |
 | 10 | 10.3.0.18 (10.3) | MISA-2026-0012 (CVE-2026-133275, 133303, 133311, 133323, 133324) | **Restarts AWV** |
 | 11 | 10.2.x / 10.3.x | MISA-2026-0012 mitigation: AWV Endpoint Block | **Disables AWV.** Only for sites that don't use AWV |
+| 12 | 10.3.0.18 (10.3) | MISA-2026-0015 mitigation: MiCollab Lockdown | **Blocks Internet access except MiCollab Client.** Asks for settings, shows a preview, needs option 10 first |
 
 ## Preselection by version
 | MiCollab version | Ticked option(s) |
@@ -156,7 +160,7 @@ The theme is written to a temporary file and passed to dialog with `DIALOGRC` ju
 How the checks change what is ticked:
 - Options that are already installed are unticked.
 - Incomplete options are ticked.
-- Option 11 is never ticked.
+- Options 11 and 12 are never ticked, even when incomplete.
 - On MiCollab 6.0 - 9.6 and MiVB-X, tick **option 1** yourself. It is only ticked automatically on the versions above.
 
 ## MISA-2026-0005 upgrade warning
@@ -189,6 +193,8 @@ Checked against [Mitel's security advisories](https://www.mitel.com/support/secu
 | 24-0015, 24-0016 | CVE-2024-35314, CVE-2024-35315 | Desktop client argument injection / privilege escalation | Later than 9.7.1.110 |
 | 24-0013, 24-0014 | CVE-2024-35285, CVE-2024-35286 | NPM command injection / SQL injection | Later than 9.8.0.33 |
 
+**MISA-2026-0015 before 10.3.0.18:** the lockdown (option 12) only runs on 10.3.0.18. Older versions should be upgraded to 10.3.0.18. Until then, Mitel's "MISA-2026-0015 Mitigations" document (KB000129466, Scenarios 1 to 4) describes network-level mitigations. These apply to MiVB SVI too. The script doesn't apply them.
+
 **Operating-system and library advisories:**
 - MISA-2026-0003 and MISA-2026-0004 (Linux kernel) affect MiCollab 10.x. The fix is an OS update, see KB000127609 and KB000127880.
 - MISA-2026-0014 (OpenJDK): Mitel is still investigating MiCollab.
@@ -205,8 +211,9 @@ Every option is checked before the menu opens. The same check runs again just be
 | 5, 7, 9, 10 | The exact RPM version is installed, **or a newer one** (shown as `Newer x`). The option is then skipped, so the package is never downgraded. |
 | 3, 8 | The live `ChangeSettingsPortlet.jar` matches the patched jar by MD5. |
 | 11 | All three files that Mitel's `install.sh` puts under `/etc/e-smith/templates-custom` match the package by SHA256: `26AWVBlockEndpoints`, `99awcBlockEndpoints` and `90local_chk10BlockAWVPorts`. Mitel's "temporarily re-open" flag, `/etc/awv-web-endpoints-enabled`, must also be absent. |
+| 12 | The `micollab-lockdown` record in the configuration db has a Level, **and** all of these are there: its four template fragments (`05MiCollabLockdown`, `24MiCollabLockdown`, `99MiCollabLockdown`, `90local_chk05MiCollabLockdown`), the `micollab-lockdown-enforce` event action, its rules in the live `httpd.conf` and `masq`, and the stored build is 3 (an older build counts as incomplete; a newer one as `Newer`). |
 
-**Incomplete** means only some parts were found. The option is shown in red and ticked (except option 11), so running the script completes it. Options 4 and 6 then install only the part that is missing.
+**Incomplete** means only some parts were found. The option is shown in red and ticked (except options 11 and 12), so running the script completes it. Options 4 and 6 then install only the part that is missing.
 
 An option is only flagged as incomplete on versions the issue affects:
 - option 1 up to 9.8.1.201,
@@ -222,7 +229,7 @@ PATCH STATUS REPORT
 Hostname:          mcollab01
 MiCollab version:  9.8.1.5
 Report date:       2026-12-01 12:22
-Installer version: 3.0.0
+Installer version: 3.1.0
 MISA-2026-0005:    UPGRADE REQUIRED (all systems prior to 9.8.3.203 or 10.2.1.205)
 
 Option | MiCollab version             | Fixes                                                             | Status       | Installed on     | This run     | Notes
@@ -238,14 +245,15 @@ Option | MiCollab version             | Fixes                                   
 9      | 10.2.1.205 (10.2 SP1 FP2)    | MISA-2026-0006                                                    | Not required | -                | Not selected | -
 10     | 10.3.0.18 (10.3)             | MISA-2026-0012 (CVE-2026-133275, 133303, 133311, 133323, 133324)  | Not required | -                | Not selected | -
 11     | 10.2.x / 10.3.x              | MISA-2026-0012 mitigation: AWV Endpoint Block                     | Not required | -                | Not selected | -
+12     | 10.3.0.18 (10.3)             | MISA-2026-0015 mitigation: MiCollab Lockdown                      | Not required | -                | Not selected | Needs 10.3.0.18: upgrade, then install
 ```
 
 | Column | Values |
 |---|---|
 | Status | `Installed`, `Newer version installed`, `Incomplete`, `Not installed` (recommended or optional, but not installed), `Not required` |
 | Installed on | `YYYY-MM-DD HH:MM` where the script can tell, `-` otherwise |
-| This run | `Installed`, `Failed`, `Skipped (already installed)`, `Skipped (newer installed)`, `Skipped (wrong version)`, `Skipped (not confirmed)`, `Not run`, `Not selected` |
-| Notes | What is missing (`Incomplete`), the newer package version, `Recommended for <version>`, `Reboot required`, a failed AWV restart, and option 11's state |
+| This run | `Installed`, `Failed`, `Skipped (already installed)`, `Skipped (newer installed)`, `Skipped (wrong version)`, `Skipped (not confirmed)`, `Skipped (needs option 10)`, `Not run`, `Not selected` |
+| Notes | What is missing (`Incomplete`), the newer package version, `Recommended for <version>`, `Reboot required`, a failed AWV restart, option 11's state, and option 12's settings (topology, level, chat) |
 
 **Into a spreadsheet:** copy the table and paste it into Excel or Google Sheets. Then split it into columns with `|` as the separator: **Data > Text to Columns** in Excel, **Data > Split text to columns** in Google Sheets.
 
@@ -320,6 +328,46 @@ How the script handles it:
 
 Mitel's `README.txt` in that folder also covers manual removal and how to re-open AWV temporarily.
 
+### Option 12 - MiCollab Lockdown (MISA-2026-0015 mitigation)
+MISA-2026-0015 says MiCollab vulnerabilities are **being actively exploited** and there is no patch yet. Mitel's mitigation for 10.3.0.18 is the hardening script `micollab-lockdown_V1.0` (package `micollab-lockdown_V1.1`, KB000129466). It closes everything reachable from the Internet except what MiCollab Client needs:
+- **Keeps working:** MiCollab Client (desktop, web, mobile, over HTTPS only), softphone calls, NuPoint voicemail dial-in, AWV audio conferencing (unless option 11 is installed), CloudLink chat.
+- **Blocked from the Internet:** Server Manager and every admin page, AWV web pages, the NuPoint web portal, management APIs, contact pictures, and every other web path. At level `all` the same applies to the LAN, except for the trusted hosts.
+- **Native MiCollab chat:** file attachments are blocked for everyone, and existing attachments are moved to `/opt/intertel/data/im-quarantine/`. With chat `total`, all native chat stops and the UC server restarts.
+
+**Before you tick it** (KB000129466): check the server for signs of compromise, then make sure option 10 (the MISA-2026-0012 patch) is installed. If the customer doesn't use AWV at all, install option 11 first. Mitel's README says to install the AWV Endpoint Block before the lockdown, never after.
+
+The script runs Mitel's README steps in order:
+1. **Checks (README section 2).**
+   - The server must be on **10.3.0.18**. On any other version the option is skipped; the lockdown isn't supported there, or on MiVB SVI.
+   - **Option 10 must be installed**: `awc-audio-newupg` 10.3.0.8 or later. If option 10 isn't installed, option 12 is skipped. Tick both and option 10 goes first.
+   - If option 11 is installed, the script runs its `verify.sh`, which must end with `PASS`.
+   - It saves backup copies of `httpd.conf`, `masq` and the configuration db, plus the current Connection Point (`cpctl access`) setting, in `/root/lockdown-prep-<date-time>/`. Take a VM snapshot as well.
+   - It downloads the package, checks the SHA256 of the zip and of `micollab-lockdown_V1.0` against Mitel's `SHA256SUMS`, and extracts it to `/root/micollab-lockdown_V1.1`, where Mitel's `README.docx` is too.
+2. **Settings (README section 3).** Five questions. On a re-run, each offers the stored value:
+   - **Topology:** `gateway` (MiCollab has its own WAN interface) or `mbg` (Internet traffic comes through an external MBG). The default comes from `SystemMode`, but that's only a hint: choose `mbg` whenever an external MBG forwards Internet traffic.
+   - **MBG address(es)**, for `mbg` only: the LAN-side address of **every** external MBG. The question lists the MBG cluster nodes from `/etc/tug/tug.ini` and the top sources of MiCollab Client traffic in the Apache log; behind an MBG, the top source should be the MBG. A missing MBG means Internet traffic through it is treated as LAN traffic and nothing is blocked for it.
+   - **Level:** `wan` (normal: protects against the Internet, LAN unchanged) or `all` (LAN restricted too). `all` then asks for the **trusted hosts**: admin workstations, call servers, peer MiCollab nodes, Exchange servers, or `local`.
+   - **Extra LAN networks** (optional): VPN pools that aren't MSL local networks.
+   - **Native chat:** `attachments` (default) or `total`.
+3. **Preview (README section 4).** The script runs `micollab-lockdown_V1.0 preview` with your settings and shows the output. Nothing has changed yet. Check that the MBG proxy and trusted hosts are right and that there is no warning about a missing MBG node. Then confirm; the default answer is **No**.
+4. **Install (README section 5).** It runs `micollab-lockdown_V1.0 install`, which checks the Apache config before activating anything (and rolls back if the check fails), reloads Apache and the firewall, and ends with its own self-test. A failed self-test is reported as `Failed`.
+
+Logs: the preview and install output are saved in `/root/micollab-lockdown_V1.1/` (`preview-<date-time>.txt`, `install-<date-time>.log`).
+
+**After installing**, you have to:
+- Test from a PC **on the Internet**, as in Mitel's README section 6.2: protected paths such as `/server-manager/` must return **403** (a 404 is not a pass), and only TCP 36008 may be open.
+- Do the functional checks: MiCollab Client login from the LAN and the Internet, softphone calls, NuPoint dial-in.
+
+**Check, change, remove** (from `/root/micollab-lockdown_V1.1`):
+```
+./micollab-lockdown_V1.0 status      # settings, files, firewall records
+./micollab-lockdown_V1.0 test        # local self-test
+./micollab-lockdown_V1.0 preview --topology mbg --level wan --mbg "10.1.1.10"   # then install with the same options to change settings
+./micollab-lockdown_V1.0 uninstall   # removes it completely
+```
+- Ticking option 12 again when it's installed skips it. To change the settings, run `install` by hand with the new options; list options (`--mbg`, `--allow`, `--trusted`) replace the stored values.
+- To remove both the lockdown and the AWV Endpoint Block, uninstall the lockdown first. Then check that `cpctl access` is back to the value saved in `/root/lockdown-prep-*/cpctl-access.txt` (Mitel's README section 7.1).
+
 ## Repository layout
 ```
 Micollab-Script/
@@ -337,8 +385,9 @@ Micollab-Script/
     |                    Patch_Micollab-10.0_SP1_FP1.tar.gz                (options 3, 8)
     |-- MISA-2026-0006/  AWV-11157_FixPatch_MAS_9.8SP3FP1_10July26.zip,
     |                    AWV-11157_FixPatch_MAS_10.2SP1FP2_14July26.zip    (options 7, 9)
-    `-- MISA-2026-0012/  AWV-11322_FixPatch_MAS_10.3_HF1.zip,              (option 10)
-                         MiCollab-10.3-AWC-Endpoint-Block-1.0.tar.gz       (option 11)
+    |-- MISA-2026-0012/  AWV-11322_FixPatch_MAS_10.3_HF1.zip,              (option 10)
+    |                    MiCollab-10.3-AWC-Endpoint-Block-1.0.tar.gz       (option 11)
+    `-- MISA-2026-0015/  micollab-lockdown_V1.1.zip                        (option 12)
 ```
 The script downloads files from `https://github.com/uklad/Micollab-Script/raw/refs/heads/main/patches/...`. Copies of the script from before v3.0.0 used the old locations, so use the current script.
 
