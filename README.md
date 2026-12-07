@@ -56,7 +56,7 @@ To only see what's installed, run it and press **Cancel** (or tick nothing). Not
 - Run as **root** on the MiCollab server.
 - `dialog` for the menu. The script stops with an error if it isn't installed.
 - `curl` to download the patch files from this repository, so the server needs HTTPS access to `github.com`.
-- A **maintenance window** for options 7, 9, 10, 11 and 12. They restart AWV, Apache or the firewall (see [Notes per option](#notes-per-option-install-check-revert)).
+- A **maintenance window** for options 7, 9, 10, 11, 12 and 13. They restart or stop AWV, or restart Apache or the firewall (see [Notes per option](#notes-per-option-install-check-revert)).
 - For option 12: the network details Mitel's lockdown needs (topology, the external MBG's LAN address, trusted hosts). The script asks for them.
 
 ## What it does
@@ -75,14 +75,14 @@ To only see what's installed, run it and press **Cancel** (or tick nothing). Not
 - **It doesn't revert patches.** You revert by hand; the steps are in [Notes per option](#notes-per-option-install-check-revert).
 - **It doesn't reboot.** Option 5 needs a reboot, and the script reminds you at the end.
 - **It doesn't upgrade MiCollab.** Where Mitel only offers an upgrade, you have to upgrade instead. This covers MISA-2026-0005, and MISA-2026-0006 on 10.0 - 10.2 other than 10.2.1.205.
-- **It doesn't apply the MBG or Server Manager mitigations** in Mitel's advisories, or the network-level mitigations for versions older than 10.3.0.18 (MISA-2026-0015 "Option B"). The exceptions are the AWV Endpoint Block (option 11) and the MiCollab Lockdown (option 12), which you must tick and confirm yourself.
+- **It doesn't apply the MBG or Server Manager mitigations** in Mitel's advisories, or the network-level mitigations for versions older than 10.3.0.18 (MISA-2026-0015 "Option B"). The exceptions are the AWV Endpoint Block (option 11), the MiCollab Lockdown (option 12) and Disable AWV (option 13, a persistent form of "Stop AWV services"), which you must tick and confirm yourself.
 - **It doesn't check for signs of compromise.** MISA-2026-0015 asks you to check logs and alerts for exploitation **before** applying any mitigation; do that first.
 - **It doesn't answer Mitel's prompts for you.** Options 1, 4 and 6 run Mitel's `patcher.sh`, which asks whether to run maintenance from Hard Disk: answer **N**.
 - **It doesn't take a backup.** Take an MSL backup first, as Mitel advises.
 
 ## The menu
 ```
-+------------------ Patch Selector v3.1.0 - MiCollab 9.8.1.5 ------------------+
++------------------ Patch Selector v3.2.0 - MiCollab 9.8.1.5 ------------------+
 | Space = tick / untick     Enter = install the ticked options                  |
 | Red = recommended / incomplete   Green = installed   Yellow = not required    |
 | Cyan = optional                                                               |
@@ -102,7 +102,7 @@ Each row starts with the option's status, then the MiCollab versions it is for, 
 - **Red** - recommended for this version, or **incomplete**. These are ticked for you.
 - **Green** - installed (with the date), or a newer version is installed. These are skipped if you tick them.
 - **Yellow** - not required for this version.
-- **Cyan** - optional: the AWV Endpoint Block (option 11) on 10.2 / 10.3, and the MiCollab Lockdown (option 12) on 10.3.0.18. They are never ticked for you.
+- **Cyan** - optional: the AWV Endpoint Block (option 11) on 10.2 / 10.3, the MiCollab Lockdown (option 12) on 10.3.0.18, and Disable AWV (option 13) on any server with AWV. They are never ticked for you.
 
 **Size:** the menu fits itself to the terminal and is as wide as the window allows. It works in a standard 80 x 24 PuTTY window, where the list scrolls if needed.
 
@@ -138,6 +138,7 @@ The theme is written to a temporary file and passed to dialog with `DIALOGRC` ju
 | 10 | 10.3.0.18 (10.3) | MISA-2026-0012 (CVE-2026-133275, 133303, 133311, 133323, 133324) | **Restarts AWV** |
 | 11 | 10.2.x / 10.3.x | MISA-2026-0012 mitigation: AWV Endpoint Block | **Disables AWV.** Only for sites that don't use AWV |
 | 12 | 10.3.0.18 (10.3) | MISA-2026-0015 mitigation: MiCollab Lockdown | **Blocks Internet access except MiCollab Client.** Asks for settings, shows a preview, needs option 10 first |
+| 13 | any with AWV | MISA-2026-0012 mitigation: Disable AWV services | **Stops AWV conferencing, also after a reboot.** Only for sites that don't use AWV. Writes `/root/awv-enable.sh` to undo |
 
 ## Preselection by version
 | MiCollab version | Ticked option(s) |
@@ -212,8 +213,9 @@ Every option is checked before the menu opens. The same check runs again just be
 | 3, 8 | The live `ChangeSettingsPortlet.jar` matches the patched jar by MD5. |
 | 11 | All three files that Mitel's `install.sh` puts under `/etc/e-smith/templates-custom` match the package by SHA256: `26AWVBlockEndpoints`, `99awcBlockEndpoints` and `90local_chk10BlockAWVPorts`. Mitel's "temporarily re-open" flag, `/etc/awv-web-endpoints-enabled`, must also be absent. |
 | 12 | The `micollab-lockdown` record in the configuration db has a Level, **and** all of these are there: its four template fragments (`05MiCollabLockdown`, `24MiCollabLockdown`, `99MiCollabLockdown`, `90local_chk05MiCollabLockdown`), the `micollab-lockdown-enforce` event action, its rules in the live `httpd.conf` and `masq`, and the stored build is 3 (an older build counts as incomplete; a newer one as `Newer`). |
+| 13 | Every AWV service (`tnsdvr-monitor ths mcud ivrd cdr_buffer eocpctl tnsd tnsdvr cpctl muxerd awcwss`, plus `sipcfgmgr sipserver` on Mitel 5000 / Axxess) has `status` `disabled` in the configuration db, **and** none of them is running (`run: /service/<name>`, or an `awc/wss/` process for `awcwss`). The installed date is the date of `/root/awv-enable.sh`. |
 
-**Incomplete** means only some parts were found. The option is shown in red and ticked (except options 11 and 12), so running the script completes it. Options 4 and 6 then install only the part that is missing.
+**Incomplete** means only some parts were found. The option is shown in red and ticked (except options 11, 12 and 13), so running the script completes it. Options 4 and 6 then install only the part that is missing.
 
 An option is only flagged as incomplete on versions the issue affects:
 - option 1 up to 9.8.1.201,
@@ -229,31 +231,32 @@ PATCH STATUS REPORT
 Hostname:          mcollab01
 MiCollab version:  9.8.1.5
 Report date:       2026-12-01 12:22
-Installer version: 3.1.0
+Installer version: 3.2.0
 MISA-2026-0005:    UPGRADE REQUIRED (all systems prior to 9.8.3.203 or 10.2.1.205)
 
-Option | MiCollab version             | Fixes                                                             | Status       | Installed on     | This run     | Notes
--------+------------------------------+-------------------------------------------------------------------+--------------+------------------+--------------+----------------
-1      | 6.0.206.0 - 9.8.2.12, MiVB-X | CVE-2024-41713 (MISA-2024-0029)                                   | Installed    | 2026-12-01 12:22 | Installed    | -
-2      | 9.7.1.13 (9.7 SP1)           | CVE-2024-41714 (MISA-2024-0021)                                   | Not required | -                | Not selected | -
-3      | 9.8.x below 9.8.3.103        | CVE-2025-52914 (MISA-2025-0008)                                   | Installed    | 2026-12-01 12:22 | Installed    | -
-4      | 9.8.0.33 (9.8 GA)            | CVE-2024-41714 (MISA-2024-0021) & CVE-2024-35287 (MISA-2024-0023) | Not required | -                | Not selected | -
-5      | 9.8.0.33 - 9.8.1.201         | CVE-2024-47223 (MISA-2024-0028)                                   | Installed    | 2024-11-17 10:40 | Installed    | Reboot required
-6      | 9.8.1.5 (9.8 SP1)            | CVE-2024-41714 (MISA-2024-0021) & CVE-2024-35287 (MISA-2024-0023) | Installed    | 2026-12-01 12:22 | Installed    | -
-7      | 9.8.3.203 (9.8 SP3 FP1)      | MISA-2026-0006                                                    | Not required | -                | Not selected | -
-8      | 10.0.x.x                     | CVE-2025-52914 (MISA-2025-0008)                                   | Not required | -                | Not selected | -
-9      | 10.2.1.205 (10.2 SP1 FP2)    | MISA-2026-0006                                                    | Not required | -                | Not selected | -
-10     | 10.3.0.18 (10.3)             | MISA-2026-0012 (CVE-2026-133275, 133303, 133311, 133323, 133324)  | Not required | -                | Not selected | -
-11     | 10.2.x / 10.3.x              | MISA-2026-0012 mitigation: AWV Endpoint Block                     | Not required | -                | Not selected | -
-12     | 10.3.0.18 (10.3)             | MISA-2026-0015 mitigation: MiCollab Lockdown                      | Not required | -                | Not selected | Needs 10.3.0.18: upgrade, then install
+Option | MiCollab version             | Fixes                                                             | Status        | Installed on     | This run     | Notes
+-------+------------------------------+-------------------------------------------------------------------+---------------+------------------+--------------+----------------
+1      | 6.0.206.0 - 9.8.2.12, MiVB-X | CVE-2024-41713 (MISA-2024-0029)                                   | Installed     | 2026-12-01 12:22 | Installed    | -
+2      | 9.7.1.13 (9.7 SP1)           | CVE-2024-41714 (MISA-2024-0021)                                   | Not required  | -                | Not selected | -
+3      | 9.8.x below 9.8.3.103        | CVE-2025-52914 (MISA-2025-0008)                                   | Installed     | 2026-12-01 12:22 | Installed    | -
+4      | 9.8.0.33 (9.8 GA)            | CVE-2024-41714 (MISA-2024-0021) & CVE-2024-35287 (MISA-2024-0023) | Not required  | -                | Not selected | -
+5      | 9.8.0.33 - 9.8.1.201         | CVE-2024-47223 (MISA-2024-0028)                                   | Installed     | 2024-11-17 10:40 | Installed    | Reboot required
+6      | 9.8.1.5 (9.8 SP1)            | CVE-2024-41714 (MISA-2024-0021) & CVE-2024-35287 (MISA-2024-0023) | Installed     | 2026-12-01 12:22 | Installed    | -
+7      | 9.8.3.203 (9.8 SP3 FP1)      | MISA-2026-0006                                                    | Not required  | -                | Not selected | -
+8      | 10.0.x.x                     | CVE-2025-52914 (MISA-2025-0008)                                   | Not required  | -                | Not selected | -
+9      | 10.2.1.205 (10.2 SP1 FP2)    | MISA-2026-0006                                                    | Not required  | -                | Not selected | -
+10     | 10.3.0.18 (10.3)             | MISA-2026-0012 (CVE-2026-133275, 133303, 133311, 133323, 133324)  | Not required  | -                | Not selected | -
+11     | 10.2.x / 10.3.x              | MISA-2026-0012 mitigation: AWV Endpoint Block                     | Not required  | -                | Not selected | -
+12     | 10.3.0.18 (10.3)             | MISA-2026-0015 mitigation: MiCollab Lockdown                      | Not required  | -                | Not selected | Needs 10.3.0.18: upgrade, then install
+13     | any with AWV                 | MISA-2026-0012 mitigation: Disable AWV services                   | Not installed | -                | Not selected | Optional: only for sites that do not use AWV
 ```
 
 | Column | Values |
 |---|---|
 | Status | `Installed`, `Newer version installed`, `Incomplete`, `Not installed` (recommended or optional, but not installed), `Not required` |
 | Installed on | `YYYY-MM-DD HH:MM` where the script can tell, `-` otherwise |
-| This run | `Installed`, `Failed`, `Skipped (already installed)`, `Skipped (newer installed)`, `Skipped (wrong version)`, `Skipped (not confirmed)`, `Skipped (needs option 10)`, `Not run`, `Not selected` |
-| Notes | What is missing (`Incomplete`), the newer package version, `Recommended for <version>`, `Reboot required`, a failed AWV restart, option 11's state, and option 12's settings (topology, level, chat) |
+| This run | `Installed`, `Failed`, `Skipped (already installed)`, `Skipped (newer installed)`, `Skipped (wrong version)`, `Skipped (not confirmed)`, `Skipped (needs option 10)`, `Skipped (no AWV services)`, `Not run`, `Not selected` |
+| Notes | What is missing (`Incomplete`), the newer package version, `Recommended for <version>`, `Reboot required`, a failed AWV restart, option 11's and option 13's state, and option 12's settings (topology, level, chat) |
 
 **Into a spreadsheet:** copy the table and paste it into Excel or Google Sheets. Then split it into columns with `|` as the separator: **Data > Text to Columns** in Excel, **Data > Split text to columns** in Google Sheets.
 
@@ -367,6 +370,32 @@ Logs: the preview and install output are saved in `/root/micollab-lockdown_V1.1/
 ```
 - Ticking option 12 again when it's installed skips it. To change the settings, run `install` by hand with the new options; list options (`--mbg`, `--allow`, `--trusted`) replace the stored values.
 - To remove both the lockdown and the AWV Endpoint Block, uninstall the lockdown first. Then check that `cpctl access` is back to the value saved in `/root/lockdown-prep-*/cpctl-access.txt` (Mitel's README section 7.1).
+
+### Option 13 - Disable AWV services (MISA-2026-0012 mitigation)
+MISA-2026-0012 lets sites that can't patch yet stop AWV with Server Manager's **Stop AWV services**, but that doesn't survive a reboot. Option 13 does the same, and keeps AWV off after a reboot. Only for sites that **do not use AWV**: every active audio, web and video conference is dropped, and AWV stays down until you turn it back on.
+
+How it works: MSL starts a service at boot (an `S*` link in `/etc/rc.d/rc7.d` to `e-smith-service`) only if its `status` in the configuration db is `enabled`. Most AWV services run under daemontools with a `down` file, so nothing else starts them.
+
+How the script handles it:
+- **Confirmation:** the option is never ticked for you. The confirmation shows which AWV services have boot links and whether `awcwss` is running. The default answer is **No**.
+- **Undo first:** it writes `/root/awv-enable.sh`, which sets each service back to `enabled`, starts it (in the AWV installer's order) and refreshes the firewall.
+- **Disable:** for each service, in the order of the AWV admin page's Stop All:
+  ```
+  for s in tnsdvr-monitor ths mcud ivrd cdr_buffer eocpctl tnsd tnsdvr cpctl muxerd awcwss; do /sbin/e-smith/config setprop $s status disabled; /sbin/e-smith/service $s stop; done; /sbin/e-smith/signal-event remoteaccess-update
+  ```
+  On Mitel 5000 / Axxess integrations (`db awcconf get SWITCH_NAME`), `sipcfgmgr` and `sipserver` are included. `remoteaccess-update` rebuilds the firewall, which closes `cpctl`'s TCP 4443.
+- **Check:** it prints each service's db status and `service <name> status`, warns if `awcwss` is still running or a TCP 4443 firewall rule is left, then runs the installed check.
+- **AWV patches:** options 7, 9 and 10 still install, but their AWV restart is skipped while AWV is disabled. The patch takes effect when AWV is turned back on.
+
+**It doesn't block the AWV web paths** (`/awcuser/cgi-bin/`, `/awcuser/pictures/`) that Apache serves, which is where MISA-2026-0012 was exploited. Use it as well as option 10 (the patch) or option 11 (the Endpoint Block), not instead of them. After installing, test from the Internet that `https://<server>/awcuser/cgi-bin/` is blocked.
+
+**Check by hand,** now and after the next reboot. Every service should show `disabled` and `down`, and the last two commands should print nothing:
+```
+for s in tnsdvr-monitor ths mcud ivrd cdr_buffer eocpctl tnsd tnsdvr cpctl muxerd awcwss; do echo "$s: $(/sbin/e-smith/config getprop $s status)"; /sbin/e-smith/service $s status 2>&1 | tail -n1; done; ps -ef | grep -i [a]wcwss; iptables -S | grep 4443
+```
+`eocpctl` shows `eocp (no pid file) is not running` and `awcwss` shows a usage line: their init scripts have no daemontools status. `systemctl is-enabled awcwss eocpctl` says `disabled` whatever the setting, because it checks runlevel 5, not MSL's runlevel 7; ignore it.
+
+**Undo:** `/root/awv-enable.sh`, then delete it. Other things can also turn AWV back on: the AWV admin page's **Start All**, an AWV patch or a MiCollab upgrade. Run the check again after any of them.
 
 ## Repository layout
 ```

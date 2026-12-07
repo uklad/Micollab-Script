@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.2.0
+- **Option 13: Disable AWV services (MISA-2026-0012 mitigation).** A persistent form of Server Manager's "Stop AWV services", for sites that don't use AWV:
+  - Sets each AWV service to `disabled` in the configuration db, so it isn't started at boot, stops it in the admin page's Stop All order, and refreshes the firewall (`remoteaccess-update`), which closes TCP 4443. Includes `sipcfgmgr` / `sipserver` on Mitel 5000 / Axxess.
+  - Writes `/root/awv-enable.sh` first, to turn AWV back on.
+  - Never ticked for you; asks for confirmation (default No). Its installed check reads each service's db status and whether it is running.
+  - While AWV is disabled, the AWV restart after options 7, 9 and 10 is skipped.
+  - The same commands were run by hand on a 10.3.0.18 server and held across a reboot.
+
 ## 3.1.0
 - **Option 12: MiCollab Lockdown (MISA-2026-0015).** Runs Mitel's hardening script `micollab-lockdown_V1.0` (package V1.1, KB000129466) on 10.3.0.18, following its README:
   - Checks first (what the separate `lockdown_prep.sh` did): the version, that option 10 (the MISA-2026-0012 patch) is installed, the AWV Endpoint Block's `verify.sh` if it is installed, the package checksums. It also saves backup copies and the original Connection Point setting.

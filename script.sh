@@ -27,7 +27,7 @@
 # ============================================================================
 # 1. Settings
 # ============================================================================
-SCRIPT_VERSION="3.1.0"
+SCRIPT_VERSION="3.2.0"
 
 REPO_URL="https://github.com/uklad/Micollab-Script"
 PATCH_URL="$REPO_URL/raw/refs/heads/main/patches"
@@ -37,6 +37,9 @@ WORK_DIR="/tmp"                       # patches are downloaded and extracted her
 # Paths on the MiCollab server
 SVC_CMD="/sbin/e-smith/service"
 DB_CMD="/sbin/e-smith/db"
+SIGNAL_EVENT="/sbin/e-smith/signal-event"
+RC7_DIR="/etc/rc.d/rc7.d"             # MSL boot runlevel: S* links to e-smith-service
+AWV_ENABLE_SCRIPT="/root/awv-enable.sh"  # written by option 13: turns AWV back on
 NPM_REV_FILE="/usr/vm/config/Revision"
 HTTPD_CONF="/etc/httpd/conf/httpd.conf"
 CVE_41713_TEMPLATE="/etc/e-smith/templates/etc/httpd/conf/httpd.conf/VirtualHosts/26npm-ivr-rewrite"
@@ -81,9 +84,9 @@ ACCESS_LOG="/var/log/httpd/access_log"
 # ============================================================================
 # 2. Options
 # ============================================================================
-ALL_OPTIONS="1 2 3 4 5 6 7 8 9 10 11 12"
+ALL_OPTIONS="1 2 3 4 5 6 7 8 9 10 11 12 13"
 # Mitigations that change how the server works: never ticked for you
-NEVER_TICK="11 12"
+NEVER_TICK="11 12 13"
 
 # MiCollab versions each option is for, in version order
 declare -A OPT_VERSIONS=(
@@ -99,6 +102,7 @@ declare -A OPT_VERSIONS=(
   [10]='10.3.0.18 (10.3)'
   [11]='10.2.x / 10.3.x'
   [12]='10.3.0.18 (10.3)'
+  [13]='any with AWV'
 )
 # What each option fixes
 declare -A OPT_FIXES=(
@@ -114,6 +118,7 @@ declare -A OPT_FIXES=(
   [10]='MISA-2026-0012 (CVE-2026-133275, 133303, 133311, 133323, 133324)'
   [11]='MISA-2026-0012 mitigation: AWV Endpoint Block'
   [12]='MISA-2026-0015 mitigation: MiCollab Lockdown'
+  [13]='MISA-2026-0012 mitigation: Disable AWV services'
 )
 # Side effects to warn about in the menu
 declare -A OPT_WARN=(
@@ -123,9 +128,10 @@ declare -A OPT_WARN=(
   [10]='restarts AWV'
   [11]='** DISABLES AWV - only if AWV is not used **'
   [12]='** BLOCKS INTERNET ACCESS except MiCollab Client - asks for settings **'
+  [13]='** STOPS AWV CONFERENCING, also after a reboot **'
 )
 
-# Options Mitel recommends for a version ($1). Options 11 and 12 are never
+# Options Mitel recommends for a version ($1). Options 11, 12 and 13 are never
 # recommended: they are mitigations that need a decision on site.
 recommended_for() {
   local rec=""
@@ -473,6 +479,58 @@ check_lockdown() {
   return 0
 }
 
+# --- Option 13: AWV services disabled (persistent).
+# MSL starts a service at boot (an S* link in rc7.d to e-smith-service) only
+# when its status in the configuration db is "enabled". Installed when every AWV
+# service is "disabled" and none of them is running.
+# Mitel 5000 / Axxess integrations also run sipcfgmgr and sipserver
+awv_extra_services() {
+  local switch_name
+  switch_name=$("$DB_CMD" awcconf get SWITCH_NAME 2>/dev/null)
+  case "${switch_name,,}" in *5000*|*axxess*) echo "sipcfgmgr sipserver" ;; esac
+}
+awv_svc_status() { "$DB_CMD" configuration getprop "$1" status 2>/dev/null; }
+# True if the server has AWV services in its configuration db
+awv_present() {
+  local svc
+  for svc in $AWV_STOP_ORDER; do [ -n "$(awv_svc_status "$svc")" ] && return 0; done
+  return 1
+}
+# True if an AWV service is running. Most run under daemontools ("run:
+# /service/<name>"); awcwss is a Java process whose init script has no status.
+awv_svc_running() {
+  local out
+  if [ "$1" = awcwss ]; then
+    # wdstartawcwss and the AWCWSS java. Explicit status: a bare "return" in the
+    # EXIT trap (status report) would return the status from before the trap.
+    pgrep -f 'awc/wss/' >/dev/null 2>&1 && return 0
+    return 1
+  fi
+  out=$("$SVC_CMD" "$1" status 2>&1 </dev/null | tail -n 1)
+  case "$out" in
+    run:*) return 0 ;;
+    *"not running"*) return 1 ;;
+    *" is running"*) return 0 ;;
+  esac
+  return 1
+}
+check_awv_disabled() {
+  local svc st ndis=0 enabled="" running=""
+  reset_check
+  awv_present || return 1
+  for svc in $AWV_STOP_ORDER $(awv_extra_services); do
+    st=$(awv_svc_status "$svc")
+    if [ "$st" = disabled ]; then ndis=$((ndis+1)); else enabled+="$svc ${st:-unset}, "; fi
+    awv_svc_running "$svc" && running+="$svc "
+  done
+  [ "$ndis" -eq 0 ] && return 1
+  [ -f "$AWV_ENABLE_SCRIPT" ] && CHECK_WHEN=$(file_date "$AWV_ENABLE_SCRIPT")
+  CHECK_MISSING="${enabled%, }"
+  [ -n "$running" ] && CHECK_MISSING+="${CHECK_MISSING:+, }still running: ${running% }"
+  [ -z "$CHECK_MISSING" ] && return 0
+  return 2
+}
+
 # Run the installed check for an option (sets CHECK_* and returns its status)
 run_check() {
   case "$1" in
@@ -483,6 +541,7 @@ run_check() {
     3|8)      check_cs "$1" ;;
     11)       check_endpoint_block ;;
     12)       check_lockdown ;;
+    13)       check_awv_disabled ;;
     *)        reset_check; return 1 ;;
   esac
 }
@@ -525,7 +584,7 @@ check_all_options() {
         STATE[$opt]=incomplete
         MENU_STATUS[$opt]="INCOMPLETE"
         print_error "Option $opt - ${OPT_FIXES[$opt]}: only partly installed - missing: $CHECK_MISSING"
-        # Ticked so the run completes it - except the mitigations (11, 12),
+        # Ticked so the run completes it - except the mitigations (11-13),
         # which change how the server works and are never ticked for you
         ! in_list "$opt" "$NEVER_TICK" && ! in_list "$opt" "$PRESELECTED" && PRESELECTED="$PRESELECTED $opt"
         ;;
@@ -533,7 +592,8 @@ check_all_options() {
         if in_list "$opt" "$RECOMMENDED"; then
           STATE[$opt]=recommended; MENU_STATUS[$opt]="RECOMMENDED"
         elif { [ "$opt" = 11 ] && [[ "$MasVersion" == 10.[23].* ]]; } ||
-             { [ "$opt" = 12 ] && [ "$MasVersion" = 10.3.0.18 ]; }; then
+             { [ "$opt" = 12 ] && [ "$MasVersion" = 10.3.0.18 ]; } ||
+             { [ "$opt" = 13 ] && awv_present; }; then
           STATE[$opt]=optional;    MENU_STATUS[$opt]="Optional"
         else
           STATE[$opt]=not-required; MENU_STATUS[$opt]="Not required"
@@ -931,6 +991,86 @@ Install now?" 18 "$w" 2>/dev/null; then
   print_info "Status: cd $dir && ./$LD_SCRIPT status     Remove: ./$LD_SCRIPT uninstall"
 }
 
+# --- Option 13: Disable AWV services (MISA-2026-0012 mitigation)
+# Mitel's "Stop AWV services" (Server Manager) does not survive a reboot. This
+# sets each AWV service to "disabled" in the configuration db, so e-smith-service
+# skips it at boot, stops it (same order as the AWV admin page's Stop All), and
+# refreshes the firewall (remoteaccess-update), which closes cpctl's TCP 4443.
+# Writes AWV_ENABLE_SCRIPT first, so AWV can be turned back on.
+# Returns 0 = done, 1 = no AWV services, 2 = not confirmed, 3 = failed
+install_awv_disable() {
+  local svc stop_list start_list links wss failed="" line
+
+  if [ ! -x "$SVC_CMD" ] || ! awv_present; then
+    print_error "No AWV services found on this server (or $SVC_CMD is missing). Skipping."
+    return 1
+  fi
+  stop_list="$AWV_STOP_ORDER $(awv_extra_services)"
+  start_list="$AWV_START_ORDER $(awv_extra_services)"
+
+  # Before: which AWV services start at boot, and whether awcwss is running
+  links=$(ls -1 "$RC7_DIR" 2>/dev/null | grep -Ei 'awc|eocp|tns|ths|mcud|ivrd|cdr_buf|cpctl|muxer|sipcfg|sipserv' | xargs)
+  wss="not running"; awv_svc_running awcwss && wss="running"
+
+  if ! run_dialog --title " Disable AWV - STOPS AWV CONFERENCING " --defaultno --yesno \
+"\Zb\Z1This stops AWV (Audio, Web and Video Conferencing) and keeps it off after a reboot.\Zn\n\n\
+- Every active audio, web and video conference is dropped\n\
+- Each AWV service is set to disabled and stopped:\n\
+  ${stop_list% }\n\
+- The firewall is refreshed: cpctl's TCP 4443 closes\n\
+- AWV patches can still be installed; their AWV restart is skipped while AWV is off\n\n\
+Now: boot links in rc7.d: ${links:-none}\n\
+     awcwss: $wss\n\n\
+This does not block the /awcuser/ web paths Apache serves: keep option 11 or 10.\n\
+To undo: $AWV_ENABLE_SCRIPT\n\n\
+Disable AWV now?" 22 "$(dialog_width 90)" 2>/dev/null; then
+    clear
+    print_info "Disable AWV not confirmed. Skipping."
+    return 2
+  fi
+  clear
+
+  # The way back, written before anything changes
+  {
+    echo "#!/bin/bash"
+    echo "# Written by the MiCollab Patch Installer (option 13) on $(date '+%Y-%m-%d %H:%M')."
+    echo "# Turns the AWV services back on (start order of the AWV installer) and"
+    echo "# refreshes the firewall. Delete this file afterwards."
+    echo "for s in ${start_list% }; do"
+    echo "  $DB_CMD configuration setprop \$s status enabled"
+    echo "  $SVC_CMD \$s start"
+    echo "done"
+    echo "$SIGNAL_EVENT remoteaccess-update"
+  } > "$AWV_ENABLE_SCRIPT" && chmod 750 "$AWV_ENABLE_SCRIPT" \
+    || print_error "Could not write $AWV_ENABLE_SCRIPT (to undo, set each service back to enabled and start it)"
+
+  print_info "Disabling and stopping the AWV services (active conferences are dropped)"
+  for svc in $stop_list; do
+    "$DB_CMD" configuration setprop "$svc" status disabled || failed+=" $svc(setprop)"
+    "$SVC_CMD" "$svc" stop </dev/null || print_info "$svc: stop reported an error (it may not have been running)"
+  done
+  print_info "Refreshing the firewall (signal-event remoteaccess-update)"
+  "$SIGNAL_EVENT" remoteaccess-update </dev/null || failed+=" remoteaccess-update"
+
+  # After: the same check as by hand
+  for svc in $stop_list; do
+    line=$("$SVC_CMD" "$svc" status 2>&1 </dev/null | tail -n 1)
+    printf '  %-15s %-9s %s\n' "$svc" "$(awv_svc_status "$svc")" "$line"
+  done
+  awv_svc_running awcwss && print_error "awcwss (Java) is still running"
+  if iptables -S 2>/dev/null | grep -q -- '--dport 4443'; then
+    print_info "A firewall rule for TCP 4443 is still present: iptables -S | grep 4443"
+  fi
+
+  if [ -n "$failed" ]; then
+    print_error "Disable AWV: these steps failed:$failed"
+    return 3
+  fi
+  print_success "AWV services disabled. They stay off after a reboot; check again after the next one."
+  print_info "Check from the Internet that https://<server>/awcuser/cgi-bin/ is blocked (option 11 or the patch does that)"
+  print_info "To turn AWV back on: $AWV_ENABLE_SCRIPT"
+}
+
 # After installing, run the same check again to confirm the patch is in place
 verify_option() {
   run_check "$1"
@@ -974,6 +1114,12 @@ install_option() {
                 3) RUN_RESULT[12]="Failed"; VERIFY_FAILED="$VERIFY_FAILED 12"; return ;;
                 4) RUN_RESULT[12]="Skipped (needs option 10)"; return ;;
               esac ;;
+    13)       install_awv_disable
+              case $? in
+                1) RUN_RESULT[13]="Skipped (no AWV services)"; return ;;
+                2) RUN_RESULT[13]="Skipped (not confirmed)"; return ;;
+                3) RUN_RESULT[13]="Failed"; VERIFY_FAILED="$VERIFY_FAILED 13"; return ;;
+              esac ;;
     *)        print_error "Invalid choice $opt. Skipping."
               RUN_RESULT[$opt]="Skipped (invalid)"; return ;;
   esac
@@ -997,6 +1143,13 @@ restart_awv_services() {
   if [ ! -x "$SVC_CMD" ]; then
     print_error "$SVC_CMD not found - stop/start the AWV services in Server Manager manually"
     return 1
+  fi
+
+  # Option 13 keeps AWV off: don't start it again. The patch takes effect
+  # when AWV is turned back on ($AWV_ENABLE_SCRIPT).
+  if check_awv_disabled; then
+    print_info "AWV restart skipped: the AWV services are disabled (option 13). The patch applies when AWV is turned back on."
+    return 0
   fi
 
   # Mitel 5000 / Axxess integrations also run sipcfgmgr and sipserver
@@ -1270,6 +1423,16 @@ print_report() {
             status="Not installed"; notes="Optional: Mitel advises it for servers reachable from the Internet"
           elif version_lt "$MasVersion" 10.3.0.18; then
             notes="Needs 10.3.0.18: upgrade, then install"
+          fi ;;
+      esac
+    fi
+    # Option 13 is an optional mitigation too (any server with AWV)
+    if [ "$opt" = 13 ]; then
+      case "$status" in
+        Installed) notes="AWV services disabled, also after a reboot (turn back on: $AWV_ENABLE_SCRIPT)" ;;
+        "Not required")
+          if awv_present; then
+            status="Not installed"; notes="Optional: only for sites that do not use AWV"
           fi ;;
       esac
     fi
