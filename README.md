@@ -1,6 +1,19 @@
 # MiCollab Patch Installer
 
-A bash script (v3.1.0) for Mitel MiCollab servers. It:
+> [!WARNING]
+> **Disclaimer - read before use**
+>
+> This script and everything in this repository (including `micollab-ioc-check.sh` and the patch files) are provided **"as is", without warranty of any kind**, express or implied, including but not limited to warranties of merchantability, fitness for a particular purpose, accuracy and non-infringement.
+>
+> - **Not a Mitel product.** This is an independent, unofficial tool. It is not written, supported, endorsed or reviewed by Mitel Networks Corporation or its affiliates ("Mitel"). Mitel product names, advisories and patches are referred to only to identify them. Always follow Mitel's own advisories and knowledge-base articles, and contact Mitel or your Mitel partner for support.
+> - **Use at your own risk.** The script changes live servers: it installs patches, changes Apache and firewall configuration, and stops or restarts services. It can cause outages, data loss or security problems. Test it first, take a backup and a VM snapshot, and run it only in a maintenance window, on systems you are authorised to change.
+> - **No liability.** To the fullest extent permitted by law, neither the author(s) and contributors of this repository nor Mitel shall be liable for any direct, indirect, incidental, special, consequential or exemplary damages (including loss of service, data, revenue or profit, or security breaches) arising from the use of, or inability to use, this script or its output, even if advised of the possibility of such damages.
+> - **Indemnity.** By downloading or running this script you agree to indemnify, defend and hold harmless the author(s) and contributors of this repository, and Mitel, from and against any claims, losses, liabilities, damages, costs and expenses (including reasonable legal fees) arising from your use or misuse of it.
+> - **No guarantee of security.** A clean result from the installed checks or from `micollab-ioc-check.sh` does not prove a server is patched or uncompromised.
+>
+> If you do not accept these terms, do not use this script.
+
+A bash script (v3.2.0) for Mitel MiCollab servers. It:
 
 - checks which Mitel security patches the server needs,
 - installs the ones you tick,
@@ -17,7 +30,7 @@ It covers MiCollab 6.0 to 10.3:
 | MISA-2024-0029 | CVE-2024-41713 (also corrects CVE-2025-52913 / MISA-2025-0007) | 1 |
 | MISA-2025-0008 | CVE-2025-52914 | 3, 8 |
 | MISA-2026-0006 | - | 7, 9 |
-| MISA-2026-0012 | CVE-2026-133275, CVE-2026-133303, CVE-2026-133311, CVE-2026-133323, CVE-2026-133324 | 10, plus the optional mitigation in 11 |
+| MISA-2026-0012 | CVE-2026-133275, CVE-2026-133303, CVE-2026-133311, CVE-2026-133323, CVE-2026-133324 | 10, plus the optional mitigations in 11 (AWV Endpoint Block) and 13 (Disable AWV services) |
 | MISA-2026-0015 | - (actively exploited; no patch yet) | 12: Mitel's MiCollab Lockdown hardening script, 10.3.0.18 only |
 | MISA-2026-0005 | - | No patch; the script warns when the server must be upgraded |
 

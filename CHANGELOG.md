@@ -7,6 +7,7 @@
   - Never ticked for you; asks for confirmation (default No). Its installed check reads each service's db status and whether it is running.
   - While AWV is disabled, the AWV restart after options 7, 9 and 10 is skipped.
   - The same commands were run by hand on a 10.3.0.18 server and held across a reboot.
+- README: disclaimer at the top (as is, not a Mitel product, no liability, indemnity for the author(s) and Mitel).
 
 ## 3.1.0
 - **Option 12: MiCollab Lockdown (MISA-2026-0015).** Runs Mitel's hardening script `micollab-lockdown_V1.0` (package V1.1, KB000129466) on 10.3.0.18, following its README:
