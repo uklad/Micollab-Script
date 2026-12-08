@@ -1,6 +1,6 @@
 #!/bin/bash
 #------------------------------------------------------------------------------
-# micollab-ioc-check.sh  v1.2  (2026-12-08)
+# micollab-ioc-check.sh  v1.3  (2026-12-08)
 #
 # Read-only compromise check for Mitel MiCollab (MSL) servers. It uses:
 #   [A] the indicators and artifacts published by Accenture APEX Labs for the
@@ -47,7 +47,7 @@
 #------------------------------------------------------------------------------
 set -u
 export LC_ALL=C
-VERSION="1.2"
+VERSION="1.3"
 PROG=${0##*/}
 SOURCE_URL="https://accenture.github.io/cyber-intelligence/micollab-exploitation/"
 
@@ -178,6 +178,16 @@ sample() {  # print up to N lines of a file, indented
   return 0
 }
 have() { command -v "$1" >/dev/null 2>&1; }
+# Progress on the terminal only (stderr, overwritten in place); never in the report
+PROG_TTY=0; [ -t 2 ] && PROG_TTY=1
+PROG_COLS=$( (tput cols) 2>/dev/null ); PROG_COLS=${PROG_COLS:-80}
+progress() {  # label i n [item]
+  [ "$PROG_TTY" = 1 ] || return 0
+  local s; s=$(printf '  %s: %d/%d (%d%%) %s' "$1" "$2" "$3" $(( $2 * 100 / ($3 > 0 ? $3 : 1) )) "${4##*/}")
+  printf '\r\e[K%s' "${s:0:$((PROG_COLS - 1))}" >&2
+}
+working() { [ "$PROG_TTY" = 1 ] && printf '\r\e[K  %s ...' "$1" >&2; return 0; }
+progress_done() { [ "$PROG_TTY" = 1 ] && printf '\r\e[K' >&2; return 0; }
 ftype() { if have file; then file -b -- "$1" 2>/dev/null; else echo "unknown (no file command)"; fi; }
 sock() {  # socket table without header, with owning process
   if have ss; then ss -tanp 2>/dev/null | tail -n +2
@@ -206,11 +216,13 @@ zcat_all() {
   done
 }
 # grep every log for a regex; output "file:line:text"
-grep_logs() {  # regex outfile
-  local f
+grep_logs() {  # regex outfile [label]
+  local f i=0
   for f in "${ALLLOGS[@]+"${ALLLOGS[@]}"}"; do
+    i=$((i+1)); progress "${3:-Searching logs}" "$i" "${#ALLLOGS[@]}" "$f"
     zcat_all "$f" | grep -E -n -- "$1" | sed "s|^|${f}:|"
   done > "$2" 2>/dev/null
+  progress_done
 }
 
 #------------------------------------------------------------------------------
@@ -285,24 +297,39 @@ say "All logs        : ${#ALLLOGS[@]} file(s)"
 # One combined, normalised copy of all web requests: epoch|ip|method|uri|status|ua|file
 WEBALL="$EV/web-requests.psv"
 if [ ${#WEBLOGS[@]} -gt 0 ]; then
+  i=0
   for f in "${WEBLOGS[@]}"; do
+    i=$((i+1)); progress "Reading web logs" "$i" "${#WEBLOGS[@]}" "$f"
     zcat_all "$f" | "$AWK" -v F="${f##*/}" '
       BEGIN{ split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec",m," "); for(i=1;i<=12;i++) M[m[i]]=i }
       {
         ip=$1; ts=""
-        if (match($0,/\[[0-9][0-9]\/[A-Z][a-z][a-z]\/[0-9][0-9][0-9][0-9]:[0-9:]+/)) {
-          t=substr($0,RSTART+1,RLENGTH-1); split(t,a,/[\/:]/)
+        if (match($0,/[0-9][0-9]\/[A-Z][a-z][a-z]\/[0-9][0-9][0-9][0-9]:[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/)) {
+          t=substr($0,RSTART,RLENGTH); split(t,a,/[\/:]/)
           ts=mktime(a[3]" "M[a[2]]" "a[1]" "a[4]" "a[5]" "a[6])
         }
-        n=split($0,q,"\""); req=q[2]; ua=(n>=6)?q[6]:""
-        split(req,r," "); meth=r[1]; uri=r[2]
-        st=""; if (n>=3) { split(q[3],s," "); st=s[1] }
+        if ($1=="Time" && $2=="Taken:") {
+          # MiCollab (/opt/intertel) access log, no quotes:
+          # Time Taken: 44 127.0.0.1 08/Jul/2025:01:09:58 +0100 POST /ucs/json/JsonServlet HTTP/1.1 200 - 211 default task-431 user
+          ip=$4; meth=$7; uri=$8; st=$10; ua=""
+        } else {
+          n=split($0,q,"\""); req=q[2]; ua=(n>=6)?q[6]:""
+          split(req,r," "); meth=r[1]; uri=r[2]
+          st=""; if (n>=3) { split(q[3],s," "); st=s[1] }
+        }
         gsub(/\|/,"%7C",uri); gsub(/\|/,"%7C",ua)
         print ts "|" ip "|" meth "|" uri "|" st "|" ua "|" F
       }'
-  done | sort -t'|' -k1,1n > "$WEBALL"
+  done > "$WEBALL.tmp"
+  working "Sorting $(wc -l < "$WEBALL.tmp") web requests"
+  sort -t'|' -k1,1n "$WEBALL.tmp" > "$WEBALL"; rm -f "$WEBALL.tmp"
+  progress_done
   bad=$(awk -F'|' '$1==""' "$WEBALL" | wc -l)
-  [ "$bad" -gt 0 ] && finding WARN LOGS "$bad web log line(s) not in Apache common/combined format were skipped"
+  if [ "$bad" -gt 0 ]; then
+    awk -F'|' '$1==""{c[$7]++} END{for(f in c) print c[f], f}' "$WEBALL" | sort -rn > "$EV/weblogs-skipped-lines.txt"
+    finding WARN LOGS "$bad web log line(s) with no readable date were skipped, in $(wc -l < "$EV/weblogs-skipped-lines.txt") file(s) (evidence/weblogs-skipped-lines.txt)"
+    sample "$EV/weblogs-skipped-lines.txt" 5
+  fi
   in_win=$(awk -F'|' -v s="$SINCE_EPOCH" '$1>=s' "$WEBALL" | wc -l)
   first=$(awk -F'|' '$1!=""{print $1; exit}' "$WEBALL"); last=$(tail -n1 "$WEBALL" | cut -d'|' -f1)
   say "Web requests    : $(wc -l < "$WEBALL") parsed, $in_win in the hunt window"
@@ -321,18 +348,18 @@ fmt() { "$AWK" -F'|' '{ printf "%s %-15s %-6s %s %s \"%s\" [%s]\n", strftime("%F
 # 3. Actor infrastructure in logs, connections and configuration
 #------------------------------------------------------------------------------
 section "3. Actor infrastructure"
-grep_logs "$IOC_IP_RE|$IOC_DOMAIN_RE" "$EV/ioc-network-in-logs.txt"
+grep_logs "$IOC_IP_RE|$IOC_DOMAIN_RE" "$EV/ioc-network-in-logs.txt" "Logs: actor IPs/domains (1/4)"
 if [ -s "$EV/ioc-network-in-logs.txt" ]; then
   finding CRIT IOC-NET "Actor IP/domain (204.76.203.204/.216, 204-76-203-204.sslip.io, the trycloudflare tunnel) found in logs: $(wc -l < "$EV/ioc-network-in-logs.txt") lines. Check the dates: matches before 2026-11-06 (.204) or 2026-11-12 (.216) belong to earlier tenants."
   sample "$EV/ioc-network-in-logs.txt"
 else
   finding OK IOC-NET "No actor IPs/domains in local logs"
 fi
-grep_logs "$IOC_PATH_RE" "$EV/ioc-paths-in-logs.txt"
+grep_logs "$IOC_PATH_RE" "$EV/ioc-paths-in-logs.txt" "Logs: /bkup/ /bkdl/ paths (2/4)"
 [ -s "$EV/ioc-paths-in-logs.txt" ] && { finding WARN IOC-NET "/bkup/ or /bkdl/ (the actor's exfiltration and tool-download paths) in logs: check whether these go to the actor's server"; sample "$EV/ioc-paths-in-logs.txt"; }
-grep_logs "$EGRESS_RE" "$EV/ioc-egress-services.txt"
+grep_logs "$EGRESS_RE" "$EV/ioc-egress-services.txt" "Logs: egress services (3/4)"
 [ -s "$EV/ioc-egress-services.txt" ] && { finding HIGH IOC-NET "IP-echo (api.ipify.org, ifconfig.me) or Cloudflare quick tunnel (trycloudflare.com) in logs: the actor used these for egress checks and an alternate upload path"; sample "$EV/ioc-egress-services.txt"; }
-grep_logs "$MAVEN_RE" "$EV/ioc-maven.txt"
+grep_logs "$MAVEN_RE" "$EV/ioc-maven.txt" "Logs: Maven downloads (4/4)"
 [ -s "$EV/ioc-maven.txt" ] && { finding HIGH IOC-NET "repo1.maven.org in logs: the actor downloaded JDBC drivers from Maven Central for its database-dump tooling"; sample "$EV/ioc-maven.txt"; }
 
 sock > "$EV/connections.txt"
@@ -402,9 +429,11 @@ rm -f "$EV/web-server-manager.raw"
 #------------------------------------------------------------------------------
 section "5. Web shell and Java tooling on disk"
 SCRIPT_EXT_RE='\.(asp|aspx|jsp|jspx|php[0-9]?|phtml|cgi|pl|py|sh|jar|class|exp)$'
+working "Searching the disk for Pictures folders"
 PICDIRS=$(find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /run -o -path "$OUT" -o -path /usr/share/doc -o -path /usr/share/texlive \
            -o -path /usr/share/texmf -o -path /usr/share/icons -o -path /usr/share/backgrounds -o -path '/usr/lib*/python*' \) -prune \
            -o -type d -iname pictures -print 2>/dev/null)
+progress_done
 : > "$EV/pictures-findings.txt"
 for d in $PICDIRS; do
   find "$d" -type f 2>/dev/null | while IFS= read -r f; do
@@ -437,7 +466,9 @@ else
 fi
 grep -E '^(SCRIPT|JDBC|NONIMAGE)' "$EV/pictures-findings.txt" | head -n 200 | sed -E 's/^[A-Z]+ +//; s/ \| .*//' | while IFS= read -r f; do preserve "$f"; done
 if [ "$QUICK" -eq 0 ]; then
+  working "Searching the disk for shell.asp / shell.jsp (skip with --quick)"
   find / -xdev \( -path /proc -o -path /sys -o -path "$OUT" \) -prune -o -type f \( -iname 'shell.asp' -o -iname 'shell.jsp' \) -print 2>/dev/null > "$EV/shell-names.txt"
+  progress_done
   if [ -s "$EV/shell-names.txt" ]; then
     finding CRIT WEBSHELL-DISK "Files named shell.asp / shell.jsp"; sample "$EV/shell-names.txt" 10
     while IFS= read -r f; do preserve "$f"; done < "$EV/shell-names.txt"
@@ -489,7 +520,9 @@ for t in smbclient ldapsearch expect sshpass; do
   owner=$(rpm -qf "$p" 2>/dev/null) || owner="NOT OWNED BY ANY PACKAGE"
   echo "$t -> $p ($owner, $(stat -c %y "$p" | cut -c1-16))" >> "$EV/tools-present.txt"
 done
+working "Searching the disk for Impacket"
 find / -xdev \( -path /proc -o -path /sys -o -path "$OUT" \) -prune -o -iname 'impacket*' -print 2>/dev/null | head -n 50 >> "$EV/tools-present.txt"
+progress_done
 if grep -q 'NOT OWNED\|impacket' "$EV/tools-present.txt"; then
   finding HIGH TOOLS "Tools the actor used (smbclient, ldapsearch, expect, sshpass, Impacket) present and not installed by a package"; sample "$EV/tools-present.txt" 10
 elif [ -s "$EV/tools-present.txt" ]; then
