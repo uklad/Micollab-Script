@@ -1,19 +1,25 @@
 #!/bin/bash
 #------------------------------------------------------------------------------
-# micollab-ioc-check.sh  v1.1  (2026-12-07)
+# micollab-ioc-check.sh  v1.2  (2026-12-08)
 #
-# Read-only compromise check for Mitel MiCollab (MSL) servers, using ONLY the
-# indicators and artifacts published by Accenture APEX Labs for the
-# MISA-2026-0012 (AWV) exploitation campaign:
-#
-#   "When patch day comes too late: MiCollab flaws exploited before disclosure"
-#   https://accenture.github.io/cyber-intelligence/micollab-exploitation/
+# Read-only compromise check for Mitel MiCollab (MSL) servers. It uses:
+#   [A] the indicators and artifacts published by Accenture APEX Labs for the
+#       MISA-2026-0012 (AWV) exploitation campaign:
+#       "When patch day comes too late: MiCollab flaws exploited before disclosure"
+#       https://accenture.github.io/cyber-intelligence/micollab-exploitation/
+#   [M] the MSL security checks used on site: installed packages, recent logins,
+#       root password logins and their sources, "PWD=/etc" entries in the
+#       secure logs, script files in /tmp, and Server Manager's
+#       "Secure shell access" set to "Allow public access (entire Internet)".
 #
 # What Accenture reports: exploitation through the AWV component (web shell
 # /pictures/*/shell.asp?c=...) from 15 Nov 2026 at one victim, a second victim
 # calling the actor's server from 9 Nov, root within 30 minutes, the LDAP
 # connector's credentials used against domain controllers, Kerberoasting, and
 # data uploaded to 204.76.203.204 with HTTP PUT to /bkup/.
+#
+# By default every log the server still holds is searched, from its first
+# line. --since narrows the window.
 #
 # The script changes NOTHING on the server. It writes only to its output
 # directory (default /root/micollab-ioc-<host>-<time>/) and packs that into a
@@ -27,57 +33,68 @@
 # end of the report).
 #
 # Usage (as root on the MiCollab server):
-#   bash micollab-ioc-check.sh [--since YYYY-MM-DD] [--out DIR] [--log-dir DIR]... [--quick]
-#   --since        start of the hunt window (default 2026-11-06, the earliest
-#                  "hunt from" date Accenture gives for the actor's servers)
-#   --log-dir DIR  extra directory of web logs to hunt in, e.g. a copy of the
-#                  MBG's or reverse proxy's logs. Can be given more than once.
-#   --quick        skip the whole-filesystem search for web-shell file names
-#   --force        run on a host without MiCollab (log review only)
+#   bash micollab-ioc-check.sh [--since YYYY-MM-DD] [--trusted-ip IP]... [--out DIR] [--log-dir DIR]... [--quick]
+#   --since          only hunt from this date (default: all available logs)
+#   --trusted-ip IP  an address your own engineers / monitoring log in from.
+#                    Root logins from public addresses not listed are flagged.
+#                    Can be given more than once.
+#   --log-dir DIR    extra directory of web logs to hunt in, e.g. a copy of the
+#                    MBG's or reverse proxy's logs. Can be given more than once.
+#   --quick          skip the whole-filesystem search for web-shell file names
+#   --force          run on a host without MiCollab (log review only)
 #
 # Exit codes: 0 nothing found, 1 warnings only, 2 high, 3 critical, 9 error
 #------------------------------------------------------------------------------
 set -u
 export LC_ALL=C
-VERSION="1.1"
+VERSION="1.2"
 PROG=${0##*/}
 SOURCE_URL="https://accenture.github.io/cyber-intelligence/micollab-exploitation/"
 
 usage() {
-  cat <<EOF
-$PROG v$VERSION - MiCollab compromise check using Accenture APEX Labs' indicators
-  $SOURCE_URL
+  cat <<EOU
+$PROG v$VERSION - MiCollab compromise check: Accenture APEX Labs' indicators
+  ($SOURCE_URL) and the MSL security checks
 
-Usage (as root): bash $PROG [--since YYYY-MM-DD] [--out DIR] [--log-dir DIR]... [--quick] [--force]
-  --since        start of the hunt window (default 2026-11-06)
-  --out DIR      output directory (default /root/micollab-ioc-<host>-<time>)
-  --log-dir DIR  extra web logs to hunt in (MBG / reverse proxy / WAF copies); repeatable
-  --quick        skip the whole-filesystem search for web-shell file names
-  --force        run on a host without MiCollab (log review only)
+Usage (as root): bash $PROG [--since YYYY-MM-DD] [--trusted-ip IP]... [--out DIR] [--log-dir DIR]... [--quick] [--force]
+  --since          only hunt from this date (default: all available logs)
+  --trusted-ip IP  an address your engineers / monitoring log in from; repeatable
+  --out DIR        output directory (default /root/micollab-ioc-<host>-<time>)
+  --log-dir DIR    extra web logs to hunt in (MBG / reverse proxy / WAF copies); repeatable
+  --quick          skip the whole-filesystem search for web-shell file names
+  --force          run on a host without MiCollab (log review only)
 Exit codes: 0 nothing found, 1 warnings, 2 high, 3 critical, 9 error
-EOF
+EOU
 }
 
-SINCE="2026-11-06"
+SINCE=""
 OUT=""
 EXTRA_LOG_DIRS=()
+TRUSTED_IPS=()
 QUICK=0
 FORCE=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --since)   SINCE="$2"; shift 2 ;;
-    --out)     OUT="$2"; shift 2 ;;
-    --log-dir) EXTRA_LOG_DIRS+=("$2"); shift 2 ;;
-    --quick)   QUICK=1; shift ;;
-    --force)   FORCE=1; shift ;;
-    -h|--help) usage; exit 0 ;;
+    --since)      SINCE="$2"; shift 2 ;;
+    --trusted-ip) TRUSTED_IPS+=("$2"); shift 2 ;;
+    --out)        OUT="$2"; shift 2 ;;
+    --log-dir)    EXTRA_LOG_DIRS+=("$2"); shift 2 ;;
+    --quick)      QUICK=1; shift ;;
+    --force)      FORCE=1; shift ;;
+    -h|--help)    usage; exit 0 ;;
     *) echo "Unknown option: $1 (see --help)" >&2; exit 9 ;;
   esac
 done
 
-date -d "$SINCE" >/dev/null 2>&1 || { echo "Bad --since date: $SINCE" >&2; exit 9; }
-SINCE_EPOCH=$(date -d "$SINCE" +%s)
+if [ -n "$SINCE" ]; then
+  date -d "$SINCE" >/dev/null 2>&1 || { echo "Bad --since date: $SINCE" >&2; exit 9; }
+  SINCE_EPOCH=$(date -d "$SINCE" +%s)
+  WINDOW="from $SINCE"
+else
+  SINCE_EPOCH=0          # every log line, however old
+  WINDOW="all available logs"
+fi
 [ "$(id -u)" -eq 0 ] || { echo "Run as root." >&2; exit 9; }
 # Time arithmetic needs GNU awk (mktime/strftime). MSL ships it as awk/gawk.
 AWK=""
@@ -118,10 +135,14 @@ IOC_CERT_SHA256="df2184dda5ca97d0c8589640ac1eb9392dfab8cc990f51949099ce757f47397
 IOC_JARM="1dd40d40d00040d00042d43d000000e1ea2a807a629b496b664cf07ad7c08d"
 # Tooling and staging in /tmp
 IOC_TOOL_FILE_RE='(^|/)(roast[^/]*\.py|mkccache\.py|testcreds2?\.py|relay_one\.exp|relay\.py|[^/]*_batch_[^/]*\.tgz)$'
+# [M] Script names left in /tmp on a compromised MSL server (field checklist):
+# c.sh c2.sh if.sh r1-r20.sh z1-z23.sh a_scan.py bn.py h3-h8.py
+# i26711_dump/last/probe.py p1-p3.py ssb.py. Matched only directly in a temp dir.
+IOC_TMP_SCRIPT_RE='^/(tmp|var/tmp|dev/shm)/((c2?|if|r[0-9]+|z[0-9]+)\.sh|(a_scan|bn|h[0-9]+|i26711_[a-z]+|p[0-9]+|ssb)\.py)$'
 # Tools the actor ran on the MiCollab server (Impacket scripts included)
 TOOL_RE='(^|[/ ])(smbclient|ldapsearch|expect|sshpass|impacket[^ ]*|GetUserSPNs(\.py)?|secretsdump(\.py)?|ntlmrelayx(\.py)?)( |$)'
 # Shell history / command lines worth flagging
-CMD_RE="$IOC_IP_RE|$IOC_DOMAIN_RE|$IOC_PATH_RE|$EGRESS_RE|$MAVEN_RE|/dev/tcp/|nohup |curl[^|;]*(-T|--upload-file|-X ?PUT)|smbclient|ldapsearch|sshpass|expect |impacket|GetUserSPNs|roast[a-z]*\.py|mkccache|testcreds|relay_one|relay\.py"
+CMD_RE="$IOC_IP_RE|$IOC_DOMAIN_RE|$IOC_PATH_RE|$EGRESS_RE|$MAVEN_RE|/dev/tcp/|nohup |curl[^|;]*(-T|--upload-file|-X ?PUT)|smbclient|ldapsearch|sshpass|expect |impacket|GetUserSPNs|roast[a-z]*\.py|mkccache|testcreds|relay_one|relay\.py|a_scan\.py|i26711_|ssb\.py"
 
 #------------------------------------------------------------------------------
 # Output helpers
@@ -206,12 +227,12 @@ if [ -z "$MasVersion" ] && [ "$FORCE" -eq 0 ]; then
   exit 9
 fi
 say "Script          : $PROG v$VERSION"
-say "Indicators      : Accenture APEX Labs, $SOURCE_URL"
+say "Indicators      : [A] Accenture APEX Labs, $SOURCE_URL; [M] MSL security checks"
 say "Host            : $(hostname -f 2>/dev/null || hostname)"
 say "MiCollab        : ${MasVersion:-unknown}"
 say "OS / kernel     : $(cat /etc/redhat-release 2>/dev/null) / $(uname -r)"
 say "Now             : $(date '+%Y-%m-%d %H:%M:%S %Z')   Up since: $(uptime -s 2>/dev/null)"
-say "Hunt window     : from $SINCE"
+say "Hunt window     : $WINDOW"
 say "Output          : $OUT"
 { uname -a; uptime; df -h; ip -o addr 2>/dev/null; } > "$EV/system.txt" 2>&1
 
@@ -286,7 +307,7 @@ if [ ${#WEBLOGS[@]} -gt 0 ]; then
   first=$(awk -F'|' '$1!=""{print $1; exit}' "$WEBALL"); last=$(tail -n1 "$WEBALL" | cut -d'|' -f1)
   say "Web requests    : $(wc -l < "$WEBALL") parsed, $in_win in the hunt window"
   [ -n "$first" ] && say "Web log span    : $(date -d "@$first" '+%F %T' 2>/dev/null) to $(date -d "@$last" '+%F %T' 2>/dev/null)"
-  if [ -n "$first" ] && [ "$first" -gt "$SINCE_EPOCH" ]; then
+  if [ -n "$SINCE" ] && [ -n "$first" ] && [ "$first" -gt "$SINCE_EPOCH" ]; then
     finding WARN LOGS "Web logs only start at $(date -d "@$first" '+%F %T'), after $SINCE. Part of the window cannot be checked."
   fi
 else
@@ -438,6 +459,24 @@ if [ -s "$EV/ioc-files.txt" ]; then
 else
   finding OK IOC-FILE "No actor tool or staging file names in /tmp"
 fi
+# [M] Script files directly in /tmp (the check is "cd /tmp; ls *.sh"). A clean
+# MSL has none, apart from patch files; a compromised one had dozens.
+grep -E '^/(tmp|var/tmp|dev/shm)/[^/]+\.(sh|py|pl|exp)$' "$EV/tmp-files.tmp" \
+  | while IFS= read -r f; do printf '%s | %s\n' "$(stat -c '%y %U' -- "$f" | cut -c1-19,36-)" "$f"; done > "$EV/tmp-scripts.txt"
+grep -E "$IOC_TMP_SCRIPT_RE" "$EV/tmp-files.tmp" > "$EV/ioc-tmp-scripts.txt"
+if [ -s "$EV/ioc-tmp-scripts.txt" ]; then
+  finding CRIT TMP-SCRIPTS "Script names found on a compromised MSL server (c2.sh, r*.sh, z*.sh, a_scan.py, i26711_*.py, ssb.py ...): $(wc -l < "$EV/ioc-tmp-scripts.txt")"
+  sample "$EV/tmp-scripts.txt" 20
+elif [ "$(wc -l < "$EV/tmp-scripts.txt")" -ge 5 ]; then
+  finding HIGH TMP-SCRIPTS "$(wc -l < "$EV/tmp-scripts.txt") script files directly in temp directories (a clean MSL has none apart from patch files)"
+  sample "$EV/tmp-scripts.txt" 20
+elif [ -s "$EV/tmp-scripts.txt" ]; then
+  finding WARN TMP-SCRIPTS "Script files directly in temp directories: check they are patch files"
+  sample "$EV/tmp-scripts.txt" 10
+else
+  finding OK TMP-SCRIPTS "No script files directly in /tmp, /var/tmp or /dev/shm"
+fi
+sed -E 's/^.* \| //' "$EV/tmp-scripts.txt" | head -n 200 | while IFS= read -r f; do preserve "$f"; done
 grep -E '\.tgz$' "$EV/tmp-files.tmp" | grep -Evx -f <(sed 's/[][\.*^$]/\\&/g' "$EV/ioc-files.txt" 2>/dev/null; echo '^$') \
   | while IFS= read -r f; do printf '%s | %s\n' "$(stat -c '%y %U' -- "$f" | cut -c1-19,36-)" "$f"; done > "$EV/tmp-tgz.txt"
 [ -s "$EV/tmp-tgz.txt" ] && { finding WARN TMP "Other .tgz archives in temp dirs (the actor staged stolen data as .tgz in /tmp)"; sample "$EV/tmp-tgz.txt" 10; }
@@ -472,7 +511,7 @@ for p in /proc/[0-9]*; do
   cmd=$(tr '\0\n' '  ' < "$p/cmdline" 2>/dev/null | cut -c1-300)
   why=""
   echo "$cmd" | grep -Eq "$TOOL_RE" && why+="tool "
-  echo "$cmd" | grep -Eq "/dev/tcp/|nohup |while true|curl .*(-T|PUT)|$IOC_IP_RE|$IOC_DOMAIN_RE|$EGRESS_RE|roast|mkccache|testcreds|relay" && why+="cmdline "
+  echo "$cmd" | grep -Eq "/dev/tcp/|nohup |while true|curl .*(-T|PUT)|$IOC_IP_RE|$IOC_DOMAIN_RE|$EGRESS_RE|roast|mkccache|testcreds|relay|a_scan|i26711_|ssb\.py" && why+="cmdline "
   case "$cwd" in /tmp*|/var/tmp*|/dev/shm*|*pictures*) why+="cwd=$cwd ";; esac
   [ -n "$why" ] && printf '%s pid=%s user=%s exe=%s :: %s\n' "$why" "$pid" "$(stat -c %U "$p" 2>/dev/null)" "$exe" "$cmd" >> "$EV/proc-suspicious.txt"
 done
@@ -502,8 +541,16 @@ else
   finding OK HISTORY "No actor indicators in shell history"
 fi
 for f in /etc/passwd /etc/shadow /etc/group; do
-  newer_than_since "$f" && finding WARN ACCOUNT "$f changed since $SINCE ($(stat -c %y "$f" | cut -c1-19)). Accenture: review new accounts."
+  [ -f "$f" ] || continue
+  if [ -n "$SINCE" ]; then
+    newer_than_since "$f" && finding WARN ACCOUNT "$f changed since $SINCE ($(stat -c %y "$f" | cut -c1-19)). Accenture: review new accounts."
+  else
+    finding INFO ACCOUNT "$f last changed $(stat -c %y "$f" | cut -c1-19). Accenture: review new accounts."
+  fi
 done
+# Accounts with a login shell (anything but root and the MSL system accounts needs explaining)
+awk -F: '$7 !~ /(nologin|false|sync|shutdown|halt)$/ {print $1" uid="$3" shell="$7" home="$6}' /etc/passwd > "$EV/login-accounts.txt" 2>/dev/null
+say "Accounts with a login shell: $(awk '{print $1}' "$EV/login-accounts.txt" | xargs)"
 awk -F: '$3==0 && $1!="root"' /etc/passwd > "$EV/uid0.txt" 2>/dev/null
 [ -s "$EV/uid0.txt" ] && { finding HIGH ACCOUNT "Extra UID 0 account(s)"; sample "$EV/uid0.txt"; }
 
@@ -520,13 +567,21 @@ for f in /var/log/messages /var/log/secure /var/log/httpd/access_log /var/log/ht
 done
 for f in /var/log/messages /var/log/secure; do
   [ -s "$f" ] || continue
-  fl=$(head -n1 "$f" | cut -c1-15); rot=$(ls -1t "$f"-* 2>/dev/null | head -n1)
+  # Rotated copies: secure-YYYYMMDD (EL7) or secure.YYYYMMDDhhmmss (MSL 12)
+  fl=$(head -n1 "$f" | cut -c1-40); rot=$(ls -1t "$f"[.-]* 2>/dev/null | head -n1)
   say "$f starts at '$fl'; newest rotated copy: ${rot:-none} $( [ -n "$rot" ] && stat -c %y "$rot" | cut -c1-16)"
 done
-syslog_gaps() {
+# Epoch of each syslog line: classic "Oct 29 10:03:20 host ..." (EL7) and
+# RFC 5424 / ISO "<86>1 2026-10-29T10:03:20.08+00:00 host ..." (MSL 12)
+syslog_epochs() {
   zcat_all "$@" | "$AWK" -v y="$(date +%Y)" -v s="$SINCE_EPOCH" '
     BEGIN{ split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec",m," "); for(i=1;i<=12;i++) M[m[i]]=i }
-    ($1 in M) { split($3,t,":"); e=mktime(y" "M[$1]" "$2" "t[1]" "t[2]" "t[3]); if (e>systime()+86400) e=mktime((y-1)" "M[$1]" "$2" "t[1]" "t[2]" "t[3]); if (e>=s) print e }' \
+    ($1 in M) { split($3,t,":"); e=mktime(y" "M[$1]" "$2" "t[1]" "t[2]" "t[3]); if (e>systime()+86400) e=mktime((y-1)" "M[$1]" "$2" "t[1]" "t[2]" "t[3]); if (e>=s) print e; next }
+    match($0,/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) && RSTART<=12 {
+      d=substr($0,RSTART,19); gsub(/[-T:]/," ",d); e=mktime(d); if (e>=s) print e }'
+}
+syslog_gaps() {
+  syslog_epochs "$@" \
   | sort -n | "$AWK" 'NR>1 && $1-p>=21600 { printf "%s -> %s (%.1f h)\n", strftime("%F %T",p), strftime("%F %T",$1), ($1-p)/3600 } { p=$1 }'
 }
 MSGS=(); for f in /var/log/messages*; do [ -f "$f" ] && MSGS+=("$f"); done
@@ -544,6 +599,104 @@ if [ -s "$WEBALL" ]; then
   "$AWK" -F'|' -v s="$SINCE_EPOCH" '$1!="" && $1>=s{print strftime("%Y-%m-%d %a",$1)}' "$WEBALL" | sort | uniq -c | awk '{printf "        %s %s %7d\n",$2,$3,$1}' > "$EV/web-requests-per-day.txt"
   say "Web requests per day (look for dips, especially from 15 Nov):"
   tee -a "$REPORT" < "$EV/web-requests-per-day.txt"
+fi
+
+#------------------------------------------------------------------------------
+# 10. MSL security checks [M]: packages, logins, root password logins,
+#     "PWD=/etc" entries, Secure shell access
+#------------------------------------------------------------------------------
+section "10. MSL security checks (logins and SSH access)"
+# Lines of every secure log (current and rotated, compressed or not) that match
+# an extended regex, inside the hunt window. Handles both date formats.
+SECURE_LOGS=(); for f in /var/log/secure*; do [ -f "$f" ] && SECURE_LOGS+=("$f"); done
+secure_grep() {  # regex
+  [ ${#SECURE_LOGS[@]} -gt 0 ] || return 0
+  zcat_all "${SECURE_LOGS[@]}" | grep -E -- "$1" | "$AWK" -v y="$(date +%Y)" -v s="$SINCE_EPOCH" '
+    BEGIN{ split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec",m," "); for(i=1;i<=12;i++) M[m[i]]=i }
+    { e=0
+      if ($1 in M) { split($3,t,":"); e=mktime(y" "M[$1]" "$2" "t[1]" "t[2]" "t[3]); if (e>systime()+86400) e=mktime((y-1)" "M[$1]" "$2" "t[1]" "t[2]" "t[3]) }
+      else if (match($0,/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/)) { d=substr($0,RSTART,19); gsub(/[-T:]/," ",d); e=mktime(d) }
+      if (s==0 || e>=s) print }' | sort -u
+}
+say "Secure logs     : ${#SECURE_LOGS[@]} file(s): $(printf '%s ' "${SECURE_LOGS[@]+"${SECURE_LOGS[@]}"}")"
+[ ${#SECURE_LOGS[@]} -eq 0 ] && finding HIGH LOGINS "No /var/log/secure* files: login history cannot be checked"
+TRUSTED=" ${TRUSTED_IPS[*]+"${TRUSTED_IPS[*]}"} "
+if [ ${#TRUSTED_IPS[@]} -gt 0 ]; then say "Trusted IPs     : ${TRUSTED_IPS[*]}"; else say "Trusted IPs     : none given (--trusted-ip): every public root login source is flagged"; fi
+# Private / loopback / link-local source? (anything else is a public address)
+PRIV_RE='^(10\.|127\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.|::1$|fe80:|f[cd][0-9a-f][0-9a-f]:)'
+
+# 10.1 Installed MiCollab / PHP / Apache packages (for the record)
+rpm -qa 2>/dev/null | grep -Ei 'micollab|php|httpd' | sort > "$EV/packages-micollab-php-httpd.txt"
+finding INFO PACKAGES "$(wc -l < "$EV/packages-micollab-php-httpd.txt") MiCollab / PHP / httpd packages listed in evidence/packages-micollab-php-httpd.txt"
+
+# 10.2 Recent logins (last -ai) and failed logins (lastb)
+last -aiF 2>/dev/null > "$EV/last.txt"
+say "Recent logins (last -ai | head -50) in evidence/last.txt. Expected users: root, admin, reboot."
+head -n 50 "$EV/last.txt" | sed 's/^/        /' >> "$REPORT"
+awk 'NF && $1 !~ /^(root|admin|reboot|shutdown|wtmp|btmp)$/' "$EV/last.txt" > "$EV/last-unexpected-users.txt"
+if [ -s "$EV/last-unexpected-users.txt" ]; then
+  finding WARN LOGINS "Logins by users other than root / admin (check they are known)"; sample "$EV/last-unexpected-users.txt" 10
+else
+  finding OK LOGINS "Only root / admin / reboot in the login history (wtmp)"
+fi
+awk 'NF && $1=="root" && $NF ~ /^[0-9a-f.:]+$/ {print $NF}' "$EV/last.txt" | grep -Ev "$PRIV_RE|^0\.0\.0\.0$" | sort | uniq -c | sort -rn > "$EV/last-root-public-sources.txt"
+lastb -ai 2>/dev/null > "$EV/lastb.txt"
+[ -s "$EV/lastb.txt" ] && say "Failed logins (lastb): $(grep -c . "$EV/lastb.txt") lines in evidence/lastb.txt"
+
+# 10.3 Accepted SSH logins, by user, method and source
+secure_grep 'sshd.*Accepted [a-z-]+ for ' > "$EV/ssh-accepted.txt"
+"$AWK" '{ if (match($0,/Accepted [a-z-]+ for [^ ]+ from [^ ]+/)) { split(substr($0,RSTART,RLENGTH),a," "); print a[4], a[2], a[6] } }' "$EV/ssh-accepted.txt" \
+  | sort | uniq -c | sort -rn > "$EV/ssh-accepted-summary.txt"
+say "Accepted SSH logins in the window: $(grep -c . "$EV/ssh-accepted.txt") (count user method source):"
+sed 's/^/        /' "$EV/ssh-accepted-summary.txt" | head -n 20 | tee -a "$REPORT"
+# root password logins from public addresses you did not list as trusted
+awk '$2=="root" && $3=="password" {print $4}' "$EV/ssh-accepted-summary.txt" | sort -u | grep -Ev "$PRIV_RE" \
+  | while read -r ip; do case "$TRUSTED" in *" $ip "*) ;; *) echo "$ip" ;; esac; done > "$EV/ssh-root-untrusted-public.txt"
+if [ -s "$EV/ssh-root-untrusted-public.txt" ]; then
+  finding HIGH SSH-ROOT "Root password logins from public addresses not given with --trusted-ip: $(xargs < "$EV/ssh-root-untrusted-public.txt")"
+  grep -F -f "$EV/ssh-root-untrusted-public.txt" "$EV/ssh-accepted.txt" > "$EV/ssh-root-untrusted-lines.txt"; sample "$EV/ssh-root-untrusted-lines.txt" 10
+else
+  finding OK SSH-ROOT "No root password logins from untrusted public addresses"
+fi
+awk '$2!="root" && $2!="admin"' "$EV/ssh-accepted-summary.txt" > "$EV/ssh-other-users.txt"
+[ -s "$EV/ssh-other-users.txt" ] && { finding WARN SSH-USERS "SSH logins for users other than root / admin"; sample "$EV/ssh-other-users.txt" 10; }
+# Failed logins: a sustained attack shows as many failures from one source
+secure_grep 'sshd.*(Failed password|Invalid user|authentication failure)' > "$EV/ssh-failed.txt"
+"$AWK" '{ if (match($0,/ from [0-9a-fA-F.:]+/)) print substr($0,RSTART+6,RLENGTH-6) }' "$EV/ssh-failed.txt" | sort | uniq -c | sort -rn > "$EV/ssh-failed-by-source.txt"
+if awk '$1>=20{f=1} END{exit !f}' "$EV/ssh-failed-by-source.txt" 2>/dev/null; then
+  finding WARN SSH-FAILED "Sources with 20 or more failed SSH logins (a sustained login attack): $(grep -c . "$EV/ssh-failed.txt") failures in all"
+  sample "$EV/ssh-failed-by-source.txt" 10
+elif [ -s "$EV/ssh-failed.txt" ]; then
+  finding INFO SSH-FAILED "$(grep -c . "$EV/ssh-failed.txt") failed SSH logins (none of 20+ from one source)"
+fi
+
+# 10.4 "PWD=/etc" in the secure logs: none on a clean server; many on a
+# compromised one
+secure_grep 'PWD=/etc' > "$EV/secure-pwd-etc.txt"
+if [ -s "$EV/secure-pwd-etc.txt" ]; then
+  finding HIGH PWD-ETC "$(wc -l < "$EV/secure-pwd-etc.txt") 'PWD=/etc' entries in the secure logs (none on a clean server; a compromised one had many)"
+  sample "$EV/secure-pwd-etc.txt" 10
+else
+  finding OK PWD-ETC "No 'PWD=/etc' entries in the secure logs"
+fi
+
+# 10.5 Server Manager > Security > Remote access > Secure shell access.
+# Found changed to "Allow public access (entire Internet)" on compromised servers.
+if [ -n "$DB_CMD" ]; then
+  ssh_access=$("$DB_CMD" configuration getprop sshd access 2>/dev/null)
+  ssh_root=$("$DB_CMD" configuration getprop sshd PermitRootLogin 2>/dev/null)
+  ssh_pw=$("$DB_CMD" configuration getprop sshd PasswordAuthentication 2>/dev/null)
+  mgmt=$("$DB_CMD" configuration getprop httpd-admin ValidFrom 2>/dev/null)
+  say "Secure shell    : access=${ssh_access:-unset} PermitRootLogin=${ssh_root:-unset} PasswordAuthentication=${ssh_pw:-unset}"
+  say "Remote management networks (httpd-admin ValidFrom): ${mgmt:-none}"
+  case "$ssh_access" in
+    public)
+      finding HIGH SSH-ACCESS "Secure shell access is 'Allow public access (entire Internet)'. Compromised servers had this changed. Set it back to 'Allow access from trusted and remote management networks' (Server Manager > Security > Remote access)." ;;
+    private|"")
+      finding OK SSH-ACCESS "Secure shell access is not open to the Internet (${ssh_access:-unset})" ;;
+    *)
+      finding INFO SSH-ACCESS "Secure shell access: $ssh_access" ;;
+  esac
 fi
 
 #------------------------------------------------------------------------------
@@ -566,7 +719,7 @@ fi
 cat <<EOF | tee -a "$REPORT"
 
 Checks Accenture recommends that this script cannot do on the MiCollab server:
-  1. Upstream logs (reverse proxy / MBG web proxy / WAF) from $SINCE: requests to /awcuser/cgi-bin/
+  1. Upstream logs (reverse proxy / MBG web proxy / WAF), as far back as they go: requests to /awcuser/cgi-bin/
      and /pictures/ that are missing from the MiCollab logs (the actor filtered its web-shell requests
      locally). Run this script again with --log-dir pointing at copies of those logs.
   2. Network / firewall / DNS logs, across ALL egress addresses (uploads left through addresses other
@@ -585,8 +738,12 @@ Checks Accenture recommends that this script cannot do on the MiCollab server:
   4. Server Manager administrator sessions that do not match known administrators.
   5. Backup and line-of-business database servers reachable from MiCollab: unexpected logons, t.cgi in
      a web root, and database dumps.
+  6. Server Manager > Security > Remote access: Secure shell access should be "Allow access from trusted
+     and remote management networks", not "Allow public access (entire Internet)". Check the remote
+     management networks listed there are yours.
 
-Indicators: Accenture APEX Labs, $SOURCE_URL
+Indicators: [A] Accenture APEX Labs, $SOURCE_URL
+            [M] MSL security checks (logins, root password logins, PWD=/etc, /tmp scripts, SSH access)
 EOF
 
 # Pack the evidence
