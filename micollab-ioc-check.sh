@@ -1,6 +1,6 @@
 #!/bin/bash
 #------------------------------------------------------------------------------
-# micollab-ioc-check.sh  v1.3  (2026-12-08)
+# micollab-ioc-check.sh  v1.4  (2026-12-08)
 #
 # Read-only compromise check for Mitel MiCollab (MSL) servers. It uses:
 #   [A] the indicators and artifacts published by Accenture APEX Labs for the
@@ -33,13 +33,15 @@
 # end of the report).
 #
 # Usage (as root on the MiCollab server):
-#   bash micollab-ioc-check.sh [--since YYYY-MM-DD] [--trusted-ip IP]... [--out DIR] [--log-dir DIR]... [--quick]
+#   bash micollab-ioc-check.sh [--since YYYY-MM-DD] [--trusted-ip IP]... [--out DIR] [--log-dir DIR]... [--history-lines N] [--quick]
 #   --since          only hunt from this date (default: all available logs)
 #   --trusted-ip IP  an address your own engineers / monitoring log in from.
 #                    Root logins from public addresses not listed are flagged.
 #                    Can be given more than once.
 #   --log-dir DIR    extra directory of web logs to hunt in, e.g. a copy of the
 #                    MBG's or reverse proxy's logs. Can be given more than once.
+#   --history-lines N  shell history commands shown per file (default 100,
+#                    0 = all). All of them are saved in the evidence folder.
 #   --quick          skip the whole-filesystem search for web-shell file names
 #   --force          run on a host without MiCollab (log review only)
 #
@@ -47,7 +49,7 @@
 #------------------------------------------------------------------------------
 set -u
 export LC_ALL=C
-VERSION="1.3"
+VERSION="1.4"
 PROG=${0##*/}
 SOURCE_URL="https://accenture.github.io/cyber-intelligence/micollab-exploitation/"
 
@@ -56,11 +58,12 @@ usage() {
 $PROG v$VERSION - MiCollab compromise check: Accenture APEX Labs' indicators
   ($SOURCE_URL) and the MSL security checks
 
-Usage (as root): bash $PROG [--since YYYY-MM-DD] [--trusted-ip IP]... [--out DIR] [--log-dir DIR]... [--quick] [--force]
+Usage (as root): bash $PROG [--since YYYY-MM-DD] [--trusted-ip IP]... [--out DIR] [--log-dir DIR]... [--history-lines N] [--quick] [--force]
   --since          only hunt from this date (default: all available logs)
   --trusted-ip IP  an address your engineers / monitoring log in from; repeatable
   --out DIR        output directory (default /root/micollab-ioc-<host>-<time>)
   --log-dir DIR    extra web logs to hunt in (MBG / reverse proxy / WAF copies); repeatable
+  --history-lines N  history commands shown per file (default 100, 0 = all)
   --quick          skip the whole-filesystem search for web-shell file names
   --force          run on a host without MiCollab (log review only)
 Exit codes: 0 nothing found, 1 warnings, 2 high, 3 critical, 9 error
@@ -71,6 +74,7 @@ SINCE=""
 OUT=""
 EXTRA_LOG_DIRS=()
 TRUSTED_IPS=()
+HIST_LINES=100
 QUICK=0
 FORCE=0
 
@@ -80,6 +84,7 @@ while [ $# -gt 0 ]; do
     --trusted-ip) TRUSTED_IPS+=("$2"); shift 2 ;;
     --out)        OUT="$2"; shift 2 ;;
     --log-dir)    EXTRA_LOG_DIRS+=("$2"); shift 2 ;;
+    --history-lines) HIST_LINES="$2"; shift 2 ;;
     --quick)      QUICK=1; shift ;;
     --force)      FORCE=1; shift ;;
     -h|--help)    usage; exit 0 ;;
@@ -87,6 +92,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+case "$HIST_LINES" in ''|*[!0-9]*) echo "Bad --history-lines: $HIST_LINES (a number, 0 = all)" >&2; exit 9 ;; esac
 if [ -n "$SINCE" ]; then
   date -d "$SINCE" >/dev/null 2>&1 || { echo "Bad --since date: $SINCE" >&2; exit 9; }
   SINCE_EPOCH=$(date -d "$SINCE" +%s)
@@ -563,11 +569,46 @@ fi
 # 8. Shell history and accounts
 #------------------------------------------------------------------------------
 section "8. Shell history and accounts"
-: > "$EV/history-hits.txt"
+: > "$EV/history-hits.txt"; : > "$EV/history-all.txt"
+# One history file as "date time | line | command". Bash writes "#<epoch>" before
+# each command when HISTTIMEFORMAT was set; zsh writes ": <epoch>:0;command".
+# Commands with no timestamp show "no timestamp".
+hist_dated() {
+  "$AWK" '
+    /^#[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]?[0-9]?$/ { t=substr($0,2)+0; next }
+    /^: [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]+:[0-9]+;/ { t=substr($0,3)+0; sub(/^: [0-9]+:[0-9]+;/,"") }
+    { printf "%-19s | %5d | %s\n", (t ? strftime("%Y-%m-%d %H:%M:%S",t) : "no timestamp"), NR, $0; t=0 }' "$1" 2>/dev/null
+}
+HIST_FILES=()
 for h in /root/.*history /home/*/.*history /home/e-smith/.*history /var/lib/*/.*history /opt/*/.*history; do
-  [ -f "$h" ] || continue
-  grep -En "$CMD_RE" "$h" 2>/dev/null | sed "s|^|$h:|" >> "$EV/history-hits.txt"
+  [ -f "$h" ] && [ -s "$h" ] && HIST_FILES+=("$h")
 done
+for h in "${HIST_FILES[@]+"${HIST_FILES[@]}"}"; do
+  hist_dated "$h" > "$EV/history.tmp"
+  n=$(wc -l < "$EV/history.tmp"); nt=$(grep -vc '^no timestamp' "$EV/history.tmp")
+  first=$(grep -v '^no timestamp' "$EV/history.tmp" | head -n1 | cut -c1-19)
+  last=$(grep -v '^no timestamp' "$EV/history.tmp" | tail -n1 | cut -c1-19)
+  { echo "==== $h ($n commands, $nt with a timestamp, file modified $(stat -c %y "$h" | cut -c1-19))"
+    cat "$EV/history.tmp"; echo; } >> "$EV/history-all.txt"
+  grep -E -- "$CMD_RE" "$EV/history.tmp" | sed "s|^|$h: |" >> "$EV/history-hits.txt"
+  say ""
+  say "  $h: $n commands, file last written $(stat -c %y "$h" | cut -c1-19)"
+  if [ "$nt" -gt 0 ]; then
+    say "    timestamps on $nt of them, from $first to $last"
+  else
+    say "    no timestamps (HISTTIMEFORMAT was not set). Bash writes the history when a session ends,"
+    say "    so the newest commands are from the session that ended at the time above."
+  fi
+  if [ "$HIST_LINES" -eq 0 ] || [ "$n" -le "$HIST_LINES" ]; then
+    sed 's/^/    /' "$EV/history.tmp" | cut -c1-300 | tee -a "$REPORT"
+  else
+    say "    last $HIST_LINES of $n (all of them in evidence/history-all.txt; --history-lines 0 shows all):"
+    tail -n "$HIST_LINES" "$EV/history.tmp" | sed 's/^/    /' | cut -c1-300 | tee -a "$REPORT"
+  fi
+done
+rm -f "$EV/history.tmp"
+[ ${#HIST_FILES[@]} -eq 0 ] && finding WARN HISTORY "No shell history files found (deleted, or never written): the actor may have cleared them"
+say ""
 if [ -s "$EV/history-hits.txt" ]; then
   finding HIGH HISTORY "Shell history contains the actor's infrastructure, tools or command patterns"; sample "$EV/history-hits.txt" 15
 else
