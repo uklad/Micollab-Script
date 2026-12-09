@@ -13,7 +13,7 @@
 >
 > If you do not accept these terms, do not use this script.
 
-A bash script (v3.2.0) for Mitel MiCollab servers. It:
+A bash script (v3.3.0) for Mitel MiCollab servers. It:
 
 - checks which Mitel security patches the server needs,
 - installs the ones you tick,
@@ -337,6 +337,10 @@ Installs Mitel's `MiCollab-10.3-AWC-Endpoint-Block-1.0` package. It is only for 
 How the script handles it:
 - **Confirmation:** the option is never ticked for you. After you tick it, the script asks you to confirm, and the default answer is **No**.
 - **Versions:** it runs on 10.3.x, and on 10.2.x with `--force` as Mitel's notes say. On any other version it is skipped.
+- **Force install:** run the script with `--force` to run Mitel's `install.sh --force` on any version, and to install the package again even if it is already installed. You still tick option 11 and confirm it:
+  ```
+  curl -fsSL https://github.com/uklad/Micollab-Script/raw/main/script.sh | bash -s -- --force
+  ```
 - **Install:** the script checks the download's SHA256, extracts it to `/root/MiCollab-10.3-AWC-Endpoint-Block-1.0` and runs Mitel's `install.sh`. That checks its own files, backs up the configuration, and ends by running `verify.sh`.
 - **Errors:** if `install.sh` reports a problem, the script exits with an error. Mitel's log is `/var/log/awc-endpoint-block-patch.log`.
 - **Check:** `cd /root/MiCollab-10.3-AWC-Endpoint-Block-1.0 && ./verify.sh`

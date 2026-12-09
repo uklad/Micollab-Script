@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.3.0
+- **`--force` command-line option** for option 11 (`MiCollab-10.3-AWC-Endpoint-Block-1.0`). Run with `curl ... | bash -s -- --force`:
+  - Runs Mitel's `install.sh --force` on any MiCollab version, not just 10.2 (10.3 normally runs without it). Option 11 shows as `Optional` in the menu on every version.
+  - Installs the Endpoint Block again even if it is already installed.
+  - Still never ticked for you, and still asks for confirmation.
+- `-h` / `--help` lists the options. An unknown option stops the script before it changes anything.
+
 ## 3.2.0
 - **Option 13: Disable AWV services (MISA-2026-0012 mitigation).** A persistent form of Server Manager's "Stop AWV services", for sites that don't use AWV:
   - Sets each AWV service to `disabled` in the configuration db, so it isn't started at boot, stops it in the admin page's Stop All order, and refreshes the firewall (`remoteaccess-update`), which closes TCP 4443. Includes `sipcfgmgr` / `sipserver` on Mitel 5000 / Axxess.

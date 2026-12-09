@@ -11,6 +11,11 @@
 # Optional settings (put them before "bash", e.g. "| MENU_LINES=ascii bash"):
 #   MENU_LINES=auto|unicode|ascii|acs   how the menu draws its borders (auto)
 #
+# Command-line options (after "bash -s --", e.g. "| bash -s -- --force"):
+#   --force     option 11 (AWV Endpoint Block): run Mitel's install.sh --force,
+#               on any MiCollab version, and install again even if it is there
+#   -h, --help  show these options
+#
 # Layout of this file:
 #   1. Settings         - version, download location, paths on the server
 #   2. Options          - what each menu option is and which versions need it
@@ -27,7 +32,9 @@
 # ============================================================================
 # 1. Settings
 # ============================================================================
-SCRIPT_VERSION="3.2.0"
+SCRIPT_VERSION="3.3.0"
+
+FORCE_EB=0                            # --force: force-install option 11
 
 REPO_URL="https://github.com/uklad/Micollab-Script"
 PATCH_URL="$REPO_URL/raw/refs/heads/main/patches"
@@ -591,7 +598,7 @@ check_all_options() {
       *)
         if in_list "$opt" "$RECOMMENDED"; then
           STATE[$opt]=recommended; MENU_STATUS[$opt]="RECOMMENDED"
-        elif { [ "$opt" = 11 ] && [[ "$MasVersion" == 10.[23].* ]]; } ||
+        elif { [ "$opt" = 11 ] && { [[ "$MasVersion" == 10.[23].* ]] || [ "$FORCE_EB" = 1 ]; }; } ||
              { [ "$opt" = 12 ] && [ "$MasVersion" = 10.3.0.18 ]; } ||
              { [ "$opt" = 13 ] && awv_present; }; then
           STATE[$opt]=optional;    MENU_STATUS[$opt]="Optional"
@@ -738,13 +745,18 @@ install_cs_patch() {
 # Returns 0 = installed, 1 = wrong version, 2 = not confirmed, 3 = install.sh failed
 install_endpoint_block() {
   local flags=() rc
-  case "$MasVersion" in
-    10.3.*) ;;
-    10.2.*) flags=(--force)   # Mitel: on 10.2.x run ./install.sh --force
-            print_info "MiCollab 10.2: running the Endpoint Block install with --force, as Mitel's notes say" ;;
-    *)      print_error "The AWV Endpoint Block is for MiCollab 10.2 / 10.3 only (this server: $MasVersion). Skipping."
-            return 1 ;;
-  esac
+  if [ "$FORCE_EB" = 1 ]; then
+    flags=(--force)           # script run with --force: on any version
+    print_info "--force given: running the Endpoint Block install with --force on MiCollab $MasVersion"
+  else
+    case "$MasVersion" in
+      10.3.*) ;;
+      10.2.*) flags=(--force)   # Mitel: on 10.2.x run ./install.sh --force
+              print_info "MiCollab 10.2: running the Endpoint Block install with --force, as Mitel's notes say" ;;
+      *)      print_error "The AWV Endpoint Block is for MiCollab 10.2 / 10.3 only (this server: $MasVersion). Run the script with --force to install it anyway. Skipping."
+              return 1 ;;
+    esac
+  fi
 
   if ! run_dialog --title " AWV Endpoint Block - DISABLES AWV " --defaultno --yesno \
 "\Zb\Z1This makes AWV (Audio, Web and Video Conferencing) STOP WORKING.\Zn\n\n\
@@ -1088,7 +1100,13 @@ verify_option() {
 install_option() {
   local opt=$1
   run_check "$opt"
-  case $? in
+  local rc=$?
+  # --force: install the AWV Endpoint Block again even if it is there
+  if [ "$opt" = 11 ] && [ "$FORCE_EB" = 1 ] && [ "$rc" = 0 ]; then
+    print_info "Option 11 is already installed; installing it again because of --force"
+    rc=1
+  fi
+  case $rc in
     0) print_info "Option $opt is already installed. Skipping."
        RUN_RESULT[$opt]="Skipped (already installed)"; return ;;
     3) print_info "Option $opt: a newer version ($CHECK_NEWER) is already installed. Skipping, so it isn't downgraded."
@@ -1502,9 +1520,34 @@ on_exit() {
   exit "$rc"
 }
 
+usage() {
+  cat <<EOF
+MiCollab Patch Installer v$SCRIPT_VERSION
+Usage: bash script.sh [--force]
+       curl -fsSL $REPO_URL/raw/main/script.sh | bash -s -- [--force]
+  --force     option 11 (AWV Endpoint Block, $EB_PKG):
+              run Mitel's install.sh --force on any MiCollab version, and
+              install it again even if it is already installed
+  -h, --help  show this help
+EOF
+}
+
+parse_args() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --force)   FORCE_EB=1 ;;
+      -h|--help) usage; exit 0 ;;
+      *)         usage >&2; die "Unknown option: $1" ;;
+    esac
+    shift
+  done
+}
+
 main() {
+  parse_args "$@"
   trap on_exit EXIT
   print_info "MiCollab Patch Installer v$SCRIPT_VERSION"
+  [ "$FORCE_EB" = 1 ] && print_info "--force: option 11 ($EB_PKG) will be installed with install.sh --force"
 
   command -v dialog >/dev/null 2>&1 || die "dialog command could not be found, please install it to continue."
 
