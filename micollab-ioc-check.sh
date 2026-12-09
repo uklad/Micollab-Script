@@ -1,6 +1,6 @@
 #!/bin/bash
 #------------------------------------------------------------------------------
-# micollab-ioc-check.sh  v1.4  (2026-12-08)
+# micollab-ioc-check.sh  v1.5  (2026-12-09)
 #
 # Read-only compromise check for Mitel MiCollab (MSL) servers. It uses:
 #   [A] the indicators and artifacts published by Accenture APEX Labs for the
@@ -49,7 +49,7 @@
 #------------------------------------------------------------------------------
 set -u
 export LC_ALL=C
-VERSION="1.4"
+VERSION="1.5"
 PROG=${0##*/}
 SOURCE_URL="https://accenture.github.io/cyber-intelligence/micollab-exploitation/"
 
@@ -148,7 +148,7 @@ IOC_TMP_SCRIPT_RE='^/(tmp|var/tmp|dev/shm)/((c2?|if|r[0-9]+|z[0-9]+)\.sh|(a_scan
 # Tools the actor ran on the MiCollab server (Impacket scripts included)
 TOOL_RE='(^|[/ ])(smbclient|ldapsearch|expect|sshpass|impacket[^ ]*|GetUserSPNs(\.py)?|secretsdump(\.py)?|ntlmrelayx(\.py)?)( |$)'
 # Shell history / command lines worth flagging
-CMD_RE="$IOC_IP_RE|$IOC_DOMAIN_RE|$IOC_PATH_RE|$EGRESS_RE|$MAVEN_RE|/dev/tcp/|nohup |curl[^|;]*(-T|--upload-file|-X ?PUT)|smbclient|ldapsearch|sshpass|expect |impacket|GetUserSPNs|roast[a-z]*\.py|mkccache|testcreds|relay_one|relay\.py|a_scan\.py|i26711_|ssb\.py"
+CMD_RE="$IOC_IP_RE|$IOC_DOMAIN_RE|$IOC_PATH_RE|$EGRESS_RE|$MAVEN_RE|/dev/tcp/|nohup |curl[^|;]*(-T|--upload-file|-X ?PUT)|smbclient|ldapsearch|sshpass|(^|[|;&(] *)expect |impacket|GetUserSPNs|roast[a-z]*\.py|mkccache|testcreds|relay_one|relay\.py|a_scan\.py|i26711_|ssb\.py"
 
 #------------------------------------------------------------------------------
 # Output helpers
@@ -306,7 +306,7 @@ if [ ${#WEBLOGS[@]} -gt 0 ]; then
   i=0
   for f in "${WEBLOGS[@]}"; do
     i=$((i+1)); progress "Reading web logs" "$i" "${#WEBLOGS[@]}" "$f"
-    zcat_all "$f" | "$AWK" -v F="${f##*/}" '
+    zcat_all "$f" | "$AWK" -v F="${f##*/}" -v IPRE='^([0-9]+[.][0-9]+[.][0-9]+[.][0-9]+|[0-9a-fA-F]*:[0-9a-fA-F:.]+)$' '
       BEGIN{ split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec",m," "); for(i=1;i<=12;i++) M[m[i]]=i }
       {
         ip=$1; ts=""
@@ -319,6 +319,8 @@ if [ ${#WEBLOGS[@]} -gt 0 ]; then
           # Time Taken: 44 127.0.0.1 08/Jul/2025:01:09:58 +0100 POST /ucs/json/JsonServlet HTTP/1.1 200 - 211 default task-431 user
           ip=$4; meth=$7; uri=$8; st=$10; ua=""
         } else {
+          # "vhost IP - - [...]" (MSL combined with the virtual host first)
+          if ($1 !~ IPRE && $2 ~ IPRE) ip=$2
           n=split($0,q,"\""); req=q[2]; ua=(n>=6)?q[6]:""
           split(req,r," "); meth=r[1]; uri=r[2]
           st=""; if (n>=3) { split(q[3],s," "); st=s[1] }
@@ -364,7 +366,16 @@ fi
 grep_logs "$IOC_PATH_RE" "$EV/ioc-paths-in-logs.txt" "Logs: /bkup/ /bkdl/ paths (2/4)"
 [ -s "$EV/ioc-paths-in-logs.txt" ] && { finding WARN IOC-NET "/bkup/ or /bkdl/ (the actor's exfiltration and tool-download paths) in logs: check whether these go to the actor's server"; sample "$EV/ioc-paths-in-logs.txt"; }
 grep_logs "$EGRESS_RE" "$EV/ioc-egress-services.txt" "Logs: egress services (3/4)"
-[ -s "$EV/ioc-egress-services.txt" ] && { finding HIGH IOC-NET "IP-echo (api.ipify.org, ifconfig.me) or Cloudflare quick tunnel (trycloudflare.com) in logs: the actor used these for egress checks and an alternate upload path"; sample "$EV/ioc-egress-services.txt"; }
+# A request line naming the host ("CONNECT api.ipify.org:443", "GET http://api.ipify.org/")
+# is someone on the Internet testing MiCollab as an open proxy, not MiCollab going out
+PROXY_PROBE_RE="(CONNECT +($EGRESS_RE)|(GET|POST|HEAD) +https?://($EGRESS_RE))"
+grep -Ev -- "$PROXY_PROBE_RE" "$EV/ioc-egress-services.txt" > "$EV/ioc-egress-real.txt"
+grep -E -- "$PROXY_PROBE_RE" "$EV/ioc-egress-services.txt" > "$EV/ioc-egress-proxy-probes.txt"
+if [ -s "$EV/ioc-egress-real.txt" ]; then
+  finding HIGH IOC-NET "IP-echo (api.ipify.org, ifconfig.me) or Cloudflare quick tunnel (trycloudflare.com) in logs: the actor used these for egress checks and an alternate upload path"
+  sample "$EV/ioc-egress-real.txt"
+fi
+[ -s "$EV/ioc-egress-proxy-probes.txt" ] && { finding INFO IOC-NET "$(wc -l < "$EV/ioc-egress-proxy-probes.txt") inbound open-proxy probe(s) naming api.ipify.org / ifconfig.me (Internet scanners, not MiCollab connecting out)"; sample "$EV/ioc-egress-proxy-probes.txt" 3; }
 grep_logs "$MAVEN_RE" "$EV/ioc-maven.txt" "Logs: Maven downloads (4/4)"
 [ -s "$EV/ioc-maven.txt" ] && { finding HIGH IOC-NET "repo1.maven.org in logs: the actor downloaded JDBC drivers from Maven Central for its database-dump tooling"; sample "$EV/ioc-maven.txt"; }
 
@@ -377,7 +388,7 @@ fi
 grep -E -q "$IOC_IP_RE|$IOC_DOMAIN_RE" /etc/hosts /etc/resolv.conf 2>/dev/null && finding CRIT IOC-NET "Actor IP/domain in /etc/hosts or /etc/resolv.conf"
 # Accenture: a victim's MiCollab held round-the-clock HTTPS to the actor server
 awk '/ESTAB/ { if ($1=="tcp" || $1=="tcp6") print $5, $7; else print $5, $6 }' "$EV/connections.txt" \
-  | grep -Ev '^(10\.|127\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.|\[?::1|\[?fe80|\[?fd)' > "$EV/outbound-public.txt"
+  | sed -E 's/^\[::ffff:([0-9.]+)\]/\1/' | grep -Ev '^(10\.|127\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.|\[?::1|\[?fe80|\[?fd)' > "$EV/outbound-public.txt"
 if [ -s "$EV/outbound-public.txt" ]; then
   finding INFO NET "Established sessions to public addresses: $(wc -l < "$EV/outbound-public.txt"). Accenture: a compromised MiCollab held HTTPS to an unfamiliar host round the clock. Check each against your MBG, SIP trunk, CloudLink, Microsoft and licensing hosts."
   awk '{print $1}' "$EV/outbound-public.txt" | sed -E 's/:[0-9]+$//' | sort | uniq -c | sort -rn | head -n 10 | sed 's/^/        /' | tee -a "$REPORT"
@@ -391,8 +402,24 @@ section "4. Web exploitation and web shell (web logs)"
 win '(tolower($4) ~ /\/pictures\// && tolower($4) ~ /\.(asp|aspx|jsp|jspx|cgi|php|pl|py|sh)([?;\/]|$)/) || tolower($4) ~ /\/shell\.(asp|jsp)/ || (tolower($4) ~ /\/pictures\// && $4 ~ /[?&]c=/)' \
   | fmt > "$EV/web-shell-requests.txt"
 if [ -s "$EV/web-shell-requests.txt" ]; then
-  finding CRIT WEBSHELL-LOG "$(wc -l < "$EV/web-shell-requests.txt") request(s) for shell.asp/shell.jsp or scripts under /pictures/ (the web shell)"
-  sample "$EV/web-shell-requests.txt" 10
+  # fmt columns: date time ip method status uri ...; a 2xx means the file was there.
+  # Probes outside /pictures/ (/shell.jsp, /jsp/shell.jsp ...) are generic
+  # Internet web-shell scanners; this actor's shell lives under /pictures/.
+  awk '$5 ~ /^2/' "$EV/web-shell-requests.txt" > "$EV/web-shell-answered.txt"
+  grep -i ' /*pictures/' "$EV/web-shell-requests.txt" > "$EV/web-shell-pictures.txt"
+  ws_n=$(wc -l < "$EV/web-shell-requests.txt"); ws_ok=$(wc -l < "$EV/web-shell-answered.txt"); ws_pic=$(wc -l < "$EV/web-shell-pictures.txt")
+  ws_st=$(awk '{print $5}' "$EV/web-shell-requests.txt" | sort | uniq -c | sort -rn | awk '{printf "%s%s x%s", (NR>1?", ":""), $2, $1}')
+  if [ "$ws_ok" -gt 0 ]; then
+    finding CRIT WEBSHELL-LOG "$ws_ok of $ws_n request(s) for shell.asp/shell.jsp or scripts under /pictures/ were ANSWERED (2xx): the web shell existed (statuses: $ws_st)"
+    sample "$EV/web-shell-answered.txt" 10
+  elif [ "$ws_pic" -gt 0 ]; then
+    finding HIGH WEBSHELL-LOG "$ws_pic request(s) probing for this actor's web shell under /pictures/, none answered with 2xx (all web-shell probes: $ws_st). Someone is looking for it; on this server's logs it was not there. Check the proxy/MBG logs and section 5."
+    sample "$EV/web-shell-pictures.txt" 5
+  else
+    finding INFO WEBSHELL-LOG "$ws_n generic web-shell probe(s) (/shell.jsp, /shell.aspx ... not under /pictures/), none answered (statuses: $ws_st): Internet scanning, not this actor's pattern"
+    sample "$EV/web-shell-requests.txt" 3
+  fi
+  say "        sources: $(awk '{print $3}' "$EV/web-shell-requests.txt" | sort | uniq -c | sort -rn | head -n 5 | awk '{printf "%s (%s)  ", $2, $1}')"
 else
   finding OK WEBSHELL-LOG "No web-shell requests (/pictures/*/shell.asp, shell.jsp, scripts under /pictures/)"
 fi
@@ -405,10 +432,10 @@ if [ -s "$EV/web-awcuser-cgi-posts.txt" ]; then
 fi
 "$AWK" -F'|' -v s="$SINCE_EPOCH" '
   $1=="" || $1<s { next }
-  $3=="POST" && tolower($4) ~ /^\/+awcuser\/+cgi-bin\// { post[$2]=$1; next }
+  $3=="POST" && $5 ~ /^2/ && tolower($4) ~ /^\/+awcuser\/+cgi-bin\// { post[$2]=$1; next }
   tolower($4) ~ /\/pictures\// && ($2 in post) && $1-post[$2] <= 3600 { print }' "$WEBALL" | fmt > "$EV/web-cgi-then-pictures.txt"
 if [ -s "$EV/web-cgi-then-pictures.txt" ]; then
-  finding HIGH AWV-CGI "Source(s) that POSTed to /awcuser/cgi-bin/ and then requested files under /pictures/ within an hour (Accenture's exploitation pattern)"
+  finding HIGH AWV-CGI "Source(s) with a successful POST to /awcuser/cgi-bin/ that then requested files under /pictures/ within an hour (Accenture's exploitation pattern)"
   sample "$EV/web-cgi-then-pictures.txt" 10
 else
   finding OK AWV-CGI "No /awcuser/cgi-bin/ POST followed by /pictures/ requests from the same source"
@@ -418,8 +445,16 @@ win 'tolower($4) ~ /\/pictures\// && $5 ~ /^2/ && tolower($4) !~ /\.(jpe?g|png|g
   | grep -vxF -f "$EV/web-shell-requests.txt" > "$EV/web-pictures-non-image.txt"
 [ -s "$EV/web-pictures-non-image.txt" ] && { finding HIGH WEBSHELL-LOG "Successful non-image requests under /pictures/"; sample "$EV/web-pictures-non-image.txt"; }
 # 4.4 User agent of the web-shell commands (supporting only)
+# Only requests for /pictures/ or /awcuser/ count; curl/8.14.1 is common in
+# Internet-wide scanning too (e.g. /a2billing/, /apply.cgi)
 win '$6 ~ /^curl\/8\.14\.1/' | fmt > "$EV/web-ua-curl-8.14.1.txt"
-[ -s "$EV/web-ua-curl-8.14.1.txt" ] && { finding HIGH UA "curl/8.14.1 (the web-shell client, supporting indicator): $(wc -l < "$EV/web-ua-curl-8.14.1.txt") requests"; sample "$EV/web-ua-curl-8.14.1.txt" 8; }
+grep -Ei ' /+(pictures|awcuser)/' "$EV/web-ua-curl-8.14.1.txt" > "$EV/web-ua-curl-8.14.1-awv.txt"
+if [ -s "$EV/web-ua-curl-8.14.1-awv.txt" ]; then
+  finding HIGH UA "curl/8.14.1 (the web-shell client, supporting indicator) requesting /pictures/ or /awcuser/: $(wc -l < "$EV/web-ua-curl-8.14.1-awv.txt") requests"
+  sample "$EV/web-ua-curl-8.14.1-awv.txt" 8
+elif [ -s "$EV/web-ua-curl-8.14.1.txt" ]; then
+  finding INFO UA "curl/8.14.1 seen $(wc -l < "$EV/web-ua-curl-8.14.1.txt") time(s), none for /pictures/ or /awcuser/ (looks like generic Internet scanning; evidence/web-ua-curl-8.14.1.txt)"
+fi
 # 4.5 Server Manager access (a VPN browser hit the login page a minute before
 # the exploitation; admin sessions that don't match known admins)
 win 'tolower($4) ~ /^\/+server-manager/' | "$AWK" '{print $0}' > "$EV/web-server-manager.raw"
@@ -507,6 +542,9 @@ if [ -s "$EV/ioc-tmp-scripts.txt" ]; then
 elif [ "$(wc -l < "$EV/tmp-scripts.txt")" -ge 5 ]; then
   finding HIGH TMP-SCRIPTS "$(wc -l < "$EV/tmp-scripts.txt") script files directly in temp directories (a clean MSL has none apart from patch files)"
   sample "$EV/tmp-scripts.txt" 20
+elif [ -s "$EV/tmp-scripts.txt" ] && ! grep -Evq '/(lockdown_prep|patcher|update|apply|verify|install|security-[A-Za-z0-9_.-]+)\.sh$' "$EV/tmp-scripts.txt"; then
+  finding INFO TMP-SCRIPTS "Only known Mitel patch / helper script names in temp directories (check the dates match your own work)"
+  sample "$EV/tmp-scripts.txt" 10
 elif [ -s "$EV/tmp-scripts.txt" ]; then
   finding WARN TMP-SCRIPTS "Script files directly in temp directories: check they are patch files"
   sample "$EV/tmp-scripts.txt" 10
@@ -550,7 +588,9 @@ for p in /proc/[0-9]*; do
   cmd=$(tr '\0\n' '  ' < "$p/cmdline" 2>/dev/null | cut -c1-300)
   why=""
   echo "$cmd" | grep -Eq "$TOOL_RE" && why+="tool "
-  echo "$cmd" | grep -Eq "/dev/tcp/|nohup |while true|curl .*(-T|PUT)|$IOC_IP_RE|$IOC_DOMAIN_RE|$EGRESS_RE|roast|mkccache|testcreds|relay|a_scan|i26711_|ssb\.py" && why+="cmdline "
+  # nohup / while-true loops only count with a network tool in them (monitoring
+  # tools such as MobaXterm run "while true; do ... /proc/meminfo" loops)
+  echo "$cmd" | grep -Eq "/dev/tcp/|(nohup |while true).*(curl|wget|/dev/tcp|nc |ncat|socat|python|perl|bash -i)|curl .*(-T|PUT)|$IOC_IP_RE|$IOC_DOMAIN_RE|$EGRESS_RE|roast|mkccache|testcreds|relay_one|relay\.py|ntlmrelay|a_scan|i26711_|ssb\.py" && why+="cmdline "
   case "$cwd" in /tmp*|/var/tmp*|/dev/shm*|*pictures*) why+="cwd=$cwd ";; esac
   [ -n "$why" ] && printf '%s pid=%s user=%s exe=%s :: %s\n' "$why" "$pid" "$(stat -c %U "$p" 2>/dev/null)" "$exe" "$cmd" >> "$EV/proc-suspicious.txt"
 done
@@ -574,10 +614,11 @@ section "8. Shell history and accounts"
 # each command when HISTTIMEFORMAT was set; zsh writes ": <epoch>:0;command".
 # Commands with no timestamp show "no timestamp".
 hist_dated() {
-  "$AWK" '
+  # NUL bytes (a history file cut short by a crash) would make grep call it binary
+  tr -d '\000' < "$1" 2>/dev/null | "$AWK" '
     /^#[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]?[0-9]?$/ { t=substr($0,2)+0; next }
     /^: [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]+:[0-9]+;/ { t=substr($0,3)+0; sub(/^: [0-9]+:[0-9]+;/,"") }
-    { printf "%-19s | %5d | %s\n", (t ? strftime("%Y-%m-%d %H:%M:%S",t) : "no timestamp"), NR, $0; t=0 }' "$1" 2>/dev/null
+    { printf "%-19s | %5d | %s\n", (t ? strftime("%Y-%m-%d %H:%M:%S",t) : "no timestamp"), NR, $0; t=0 }' 2>/dev/null
 }
 HIST_FILES=()
 for h in /root/.*history /home/*/.*history /home/e-smith/.*history /var/lib/*/.*history /opt/*/.*history; do
@@ -585,12 +626,12 @@ for h in /root/.*history /home/*/.*history /home/e-smith/.*history /var/lib/*/.*
 done
 for h in "${HIST_FILES[@]+"${HIST_FILES[@]}"}"; do
   hist_dated "$h" > "$EV/history.tmp"
-  n=$(wc -l < "$EV/history.tmp"); nt=$(grep -vc '^no timestamp' "$EV/history.tmp")
-  first=$(grep -v '^no timestamp' "$EV/history.tmp" | head -n1 | cut -c1-19)
-  last=$(grep -v '^no timestamp' "$EV/history.tmp" | tail -n1 | cut -c1-19)
+  n=$(wc -l < "$EV/history.tmp"); nt=$(grep -avc '^no timestamp' "$EV/history.tmp")
+  first=$(grep -av '^no timestamp' "$EV/history.tmp" | head -n1 | cut -c1-19)
+  last=$(grep -av '^no timestamp' "$EV/history.tmp" | tail -n1 | cut -c1-19)
   { echo "==== $h ($n commands, $nt with a timestamp, file modified $(stat -c %y "$h" | cut -c1-19))"
     cat "$EV/history.tmp"; echo; } >> "$EV/history-all.txt"
-  grep -E -- "$CMD_RE" "$EV/history.tmp" | sed "s|^|$h: |" >> "$EV/history-hits.txt"
+  grep -aE -- "$CMD_RE" "$EV/history.tmp" | sed "s|^|$h: |" >> "$EV/history-hits.txt"
   say ""
   say "  $h: $n commands, file last written $(stat -c %y "$h" | cut -c1-19)"
   if [ "$nt" -gt 0 ]; then
@@ -667,9 +708,33 @@ else
   finding OK LOGTAMPER "No 6h+ gaps in /var/log/messages"
 fi
 if [ -s "$WEBALL" ]; then
-  awk -F'|' -v s="$SINCE_EPOCH" '$1!="" && $1>=s{print $1}' "$WEBALL" | sort -n \
-    | "$AWK" 'NR>1 && $1-p>=21600 { printf "%s -> %s (%.1f h)\n", strftime("%F %T",p), strftime("%F %T",$1), ($1-p)/3600 } { p=$1 }' > "$EV/gaps-web.txt"
-  [ -s "$EV/gaps-web.txt" ] && { finding WARN LOGTAMPER "Gaps of 6 hours or more in web requests (normal overnight on quiet systems; the actor filtered its web-shell requests)"; sample "$EV/gaps-web.txt" 10; }
+  # Start at the first day with a normal volume (10% of the median day, at
+  # least 50 requests): stray lines from old files before the logs really
+  # begin are not gaps
+  gap_s=$("$AWK" -F'|' -v s="$SINCE_EPOCH" '
+    $1!="" && $1>=s { d=strftime("%Y-%m-%d",$1); if (!(d in f)) f[d]=$1; c[d]++ }
+    END { n=0; for (d in c) v[++n]=c[d]
+          for (i=2;i<=n;i++) { x=v[i]; for (j=i-1;j>=1 && v[j]>x;j--) v[j+1]=v[j]; v[j+1]=x }
+          t=(n ? v[int((n+1)/2)]/10 : 0); if (t<50) t=50
+          m=""; for (d in c) if (c[d]>=t && (m=="" || f[d]<m)) m=f[d]
+          print (m=="" ? s : m) }' "$WEBALL")
+  # Boot times: a gap with a reboot in it is downtime, not missing log lines
+  last -aiF reboot 2>/dev/null | "$AWK" '$1=="reboot" {
+      split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec",m," "); for(i=1;i<=12;i++) M[m[i]]=i
+      split($7,t,":"); e=mktime($8" "M[$5]" "$6" "t[1]" "t[2]" "t[3]); if (e>0) print e }' > "$EV/boot-times.tmp"
+  awk -F'|' -v s="$gap_s" '$1!="" && $1>=s{print $1}' "$WEBALL" | sort -n \
+    | "$AWK" -v B="$EV/boot-times.tmp" '
+        BEGIN { while ((getline b < B) > 0) boot[++nb]=b+0 }
+        NR>1 && $1-p>=21600 {
+          why=""; for (i=1;i<=nb;i++) if (boot[i]>=p && boot[i]<=$1+3600) why="  [server rebooted " strftime("%F %T",boot[i]) "]"
+          printf "%s -> %s (%.1f h)%s\n", strftime("%F %T",p), strftime("%F %T",$1), ($1-p)/3600, why }
+        { p=$1 }' > "$EV/gaps-web.txt"
+  rm -f "$EV/boot-times.tmp"
+  if grep -qv 'server rebooted' "$EV/gaps-web.txt"; then
+    finding WARN LOGTAMPER "Gaps of 6 hours or more in web requests (normal overnight on quiet systems; the actor filtered its web-shell requests)"; sample "$EV/gaps-web.txt" 10
+  elif [ -s "$EV/gaps-web.txt" ]; then
+    finding INFO LOGTAMPER "Gaps of 6 hours or more in web requests, each with a server reboot in it (downtime)"; sample "$EV/gaps-web.txt" 10
+  fi
   "$AWK" -F'|' -v s="$SINCE_EPOCH" '$1!="" && $1>=s{print strftime("%Y-%m-%d %a",$1)}' "$WEBALL" | sort | uniq -c | awk '{printf "        %s %s %7d\n",$2,$3,$1}' > "$EV/web-requests-per-day.txt"
   say "Web requests per day (look for dips, especially from 15 Nov):"
   tee -a "$REPORT" < "$EV/web-requests-per-day.txt"
