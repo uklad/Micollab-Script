@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.5.0
+- **Option 12 now installs MiCollab Lockdown V2.0 build 5** (`micollab-lockdown_V2.0_build5.zip`), which replaces V1.1, following Mitel's "MiCollab Lockdown V2.0 Installation Guide":
+  - **Versions:** 10.3 and later, 10.2.1.205 and 9.8.3.203 (was 10.3.0.18 only). On 10.2.1.205 and 9.8.3.203 the script notes that Mitel offers it only as a temporary measure there.
+  - **AWV patch no longer required first:** a missing AWV patch for the version (option 10, 9 or 7) is shown as a warning instead of skipping option 12.
+  - **Upgrade from V1.0 / V1.1:** installs on top; the installed check shows V1.x (or an older V2.0 build) as `Incomplete` until V2.0 build 5 is installed, and the questions offer the stored settings.
+  - **Trusted hosts at level wan:** V2.0 accepts on-premises Exchange (EWS) calendar push only from `--trusted`, so level `wan` now asks for the Exchange servers (optional).
+  - **Checks:** `micollab-lockdown_V2.0` must match the SHA256 in Mitel's guide. The installed check also needs V2.0's late event action and its TCP 36008 filter proxy (`micollab-wsp-proxy`) running.
+  - **Install:** warns that the first V2.0 install restarts the UC server and can take up to 5 minutes; afterwards it lists the guide's section 7 steps (`test`, `status` twice, MBG Web Proxy settings, Internet checks).
+- `micollab-mitigations-offline.sh` rebuilt with the V2.0 package.
+
+## Offline installer (with 3.4.0)
+- **`micollab-mitigations-offline.sh`**: options 10, 11, 12 and 13 in one file for servers that cannot reach GitHub. Mitel's three packages (`AWV-11322_FixPatch_MAS_10.3_HF1.zip`, `MiCollab-10.3-AWC-Endpoint-Block-1.0.tar.gz`, `micollab-lockdown_V1.1.zip`) are embedded and checked against the same pinned SHA256 when unpacked. About 15 MB.
+- It is generated from `script.sh` by `tools/build-offline.sh`, so it runs the same code: only the option list and the download step differ. Option 10 is still marked recommended on 10.3.0.18, and `--force` works as in `script.sh`.
+
 ## 3.4.0
 - **Every patch download is checked against a pinned SHA256** (`PATCH_SHA256` in the script) before it is extracted or run. Before, only options 3, 8, 11 and 12 were checked. A file that doesn't match is deleted and the script stops. A file with no pinned checksum is never downloaded.
 - **Downloads check the TLS certificate.** `curl --insecure` is gone. If the certificate check fails (e.g. an old CA bundle on an old MSL), the script says so and retries without it; the pinned SHA256 still rejects anything but the exact file.
