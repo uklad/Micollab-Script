@@ -13,7 +13,7 @@
 >
 > If you do not accept these terms, do not use this script.
 
-A bash script (v3.3.0) for Mitel MiCollab servers. It:
+A bash script (v3.4.0) for Mitel MiCollab servers. It:
 
 - checks which Mitel security patches the server needs,
 - installs the ones you tick,
@@ -77,7 +77,7 @@ To only see what's installed, run it and press **Cancel** (or tick nothing). Not
 2. **Checks what is already installed.** It looks at what each patch actually changes on the server: files (by MD5/SHA256), the NPM Revision record that `sinfo` shows, the live `httpd.conf` rules, and RPM package versions. See [Installed checks](#installed-checks).
 3. **Shows a colour-coded menu.** Recommended and incomplete patches are already ticked.
 4. **Installs the patches you tick**, following Mitel's instructions for each one:
-   - It downloads the files from this repo and checks them where a checksum is known.
+   - It downloads the files from this repo into a new root-only folder, `/root/micollab-patches-<date-time>`, and checks every download against a SHA256 pinned in the script before it is extracted or run. A file that does not match is deleted and nothing is installed from it.
    - It keeps the original files as backups.
    - It skips patches that are already installed, and never downgrades an RPM.
 5. **Restarts what the patches need**, once at the end: the AWV services after an AWV patch, and tomcat after the ChangeSettingsPortlet patch.
@@ -274,7 +274,7 @@ Option | MiCollab version             | Fixes                                   
 **Into a spreadsheet:** copy the table and paste it into Excel or Google Sheets. Then split it into columns with `|` as the separator: **Data > Text to Columns** in Excel, **Data > Split text to columns** in Google Sheets.
 
 ## Notes per option: install, check, revert
-None of these revert steps are run by the script; you do them by hand. Downloads are extracted to `/tmp`, so the revert files Mitel includes are found there afterwards.
+None of these revert steps are run by the script; you do them by hand. Downloads are extracted to `/root/micollab-patches-<date-time>` (the script prints the folder at the end), so the revert files Mitel includes are found there afterwards.
 
 ### Option 1 - CVE-2024-41713 (MISA-2024-0029)
 - **Install:** runs Mitel's `patcher.sh` from `security_CVE-2024-41713_MiCollab.tar.gz`. When it asks to run maintenance from Hard Disk, answer **N**.
@@ -287,7 +287,7 @@ None of these revert steps are run by the script; you do them by hand. Downloads
 ### Option 5 - CVE-2024-47223 (MISA-2024-0028)
 - **Install:** installs `awc-web-9.8.1.103-1.i386.rpm` with `rpm -Uvh --noscripts`, as in Mitel's instructions. The same RPM is used for every 9.8 system from GA to SP1 FP2.
 - **Reboot:** it **needs a reboot** to take effect. The script reminds you but doesn't reboot, because Mitel says to reboot when convenient for the customer. The issue is fixed without a patch in 9.8.2.12 and later.
-- **Revert:** from `/tmp`, run the command for your version, then reboot:
+- **Revert:** from the download folder (`/root/micollab-patches-<date-time>`), run the command for your version, then reboot:
   ```
   # 9.8 SP1 FP2
   rpm -Uvh --noscripts --oldpackage awc-web-9.8.1.102-1.i386.rpm
@@ -318,13 +318,13 @@ None of these revert steps are run by the script; you do them by hand. Downloads
   - If any service reports an error, the script exits non-zero. Check the services in Server Manager.
 - **Check:** `rpm -q awc-audio-newupg`.
 - **Upgrade instead:** MISA-2026-0006 affects 9.8.3.203 and earlier, and 10.0 to 10.2 SP1 FP2, but patches only exist for 9.8.3.203 and 10.2.1.205. Other versions should upgrade to 10.3 (10.3.0.18). Systems on 10.2 or earlier should upgrade to 10.3 before applying the MISA-2026-0012 patch.
-- **Revert:** run the matching command from the extracted folder in `/tmp`. Then stop and start the AWV services in Server Manager.
+- **Revert:** run the matching command from the extracted folder inside the download folder (`/root/micollab-patches-<date-time>`). Then stop and start the AWV services in Server Manager.
   ```
   # Option 7 (from AWV-11157_FixPatch_MAS_9.8SP3FP1_10July26)
   rpm -Uvh --noscripts --oldpackage awc-audio-newupg-9.8.3.201-1.i386.rpm
   # Option 9 (from AWV-11157_FixPatch_MAS_10.2SP1FP2_14July26)
   rpm -Uvh --noscripts --oldpackage awc-audio-newupg-10.2.1.201-1.x86_64.rpm
-  # Option 10 (from /tmp)
+  # Option 10 (from /root/micollab-patches-<date-time>)
   rpm -Uvh --noscripts --oldpackage awc-audio-newupg-10.3.0.7-1.x86_64.rpm
   ```
 
@@ -455,7 +455,7 @@ The script downloads files from `https://github.com/uklad/Micollab-Script/raw/re
 `main()` is called on the last line, so a partly downloaded script never runs.
 
 To add a patch:
-1. Put the file under `patches/<advisory>/`.
+1. Put the file under `patches/<advisory>/`, and add its SHA256 to `PATCH_SHA256` in `script.sh` (the comment above it has the command). A file without a pinned checksum is never downloaded.
 2. Add the option number to `ALL_OPTIONS`, and add it to `OPT_VERSIONS`, `OPT_FIXES` and, if needed, `OPT_WARN` and `recommended_for()`.
 3. Write a `check_*` function and add it to `run_check()`.
 4. Write an `install_*` function and add it to `install_option()`. For an RPM patch, add entries to the `RPM_*` arrays and the option number to the RPM case in `run_check()` and `install_option()`.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.4.0
+- **Every patch download is checked against a pinned SHA256** (`PATCH_SHA256` in the script) before it is extracted or run. Before, only options 3, 8, 11 and 12 were checked. A file that doesn't match is deleted and the script stops. A file with no pinned checksum is never downloaded.
+- **Downloads check the TLS certificate.** `curl --insecure` is gone. If the certificate check fails (e.g. an old CA bundle on an old MSL), the script says so and retries without it; the pinned SHA256 still rejects anything but the exact file.
+- **Downloads go to a new root-only folder**, `/root/micollab-patches-<date-time>`, instead of `/tmp`, where another local user could plant or swap files before root ran them. The folder is kept for Mitel's revert files, and the script prints where it is at the end.
+
 ## 3.3.0
 - **`--force` command-line option** for option 11 (`MiCollab-10.3-AWC-Endpoint-Block-1.0`). Run with `curl ... | bash -s -- --force`:
   - Runs Mitel's `install.sh --force` on any MiCollab version, not just 10.2 (10.3 normally runs without it). Option 11 shows as `Optional` in the menu on every version.

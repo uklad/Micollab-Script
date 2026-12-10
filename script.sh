@@ -32,14 +32,37 @@
 # ============================================================================
 # 1. Settings
 # ============================================================================
-SCRIPT_VERSION="3.3.0"
+SCRIPT_VERSION="3.4.0"
 
 FORCE_EB=0                            # --force: force-install option 11
 
 REPO_URL="https://github.com/uklad/Micollab-Script"
 PATCH_URL="$REPO_URL/raw/refs/heads/main/patches"
 
-WORK_DIR="/tmp"                       # patches are downloaded and extracted here
+# Patches are downloaded and extracted into a new root-only folder, made on the
+# first download (not /tmp, where another local user could plant or swap files).
+# It is kept: Mitel's revert files are found there afterwards.
+WORK_DIR=""
+WORK_PARENT="/root"
+
+# SHA256 of every file under patches/. A download that doesn't match is never
+# extracted or run. Update this when a patch file is added or replaced:
+#   for f in $(git ls-files patches); do echo "  ['${f#patches/}']='$(sha256sum < $f | cut -c1-64)'"; done
+declare -A PATCH_SHA256=(
+  ['CVE-2024-35287/NPM-4630_Fix_Patch_20.8.tar.gz']='27e2a2420358dea341c4c9506449edfd379e4db6b0fb89f037c250fc414cbcd5'
+  ['CVE-2024-41713/security_CVE-2024-41713_MiCollab.tar.gz']='50faed293afbef81d113719a804931e609efcdf4ef66054ae237418326e2c1e9'
+  ['CVE-2024-41714/9.7_SP1_patch.zip']='a87d08d8a9a63427dfaab3b7a453c320ca6950b1fbad2b5d1ba43caf33d67d2f'
+  ['CVE-2024-41714/9.8_GA_patch.zip']='70f52747287ec1f98846cd628b9e93b0bd985ae710c016ee411e6333431f5de1'
+  ['CVE-2024-41714/9.8_SP1_patch.zip']='027ff9ad7e31660bbeb9c479121cec7a8db58a7a01d1bf683261c03ab99d4829'
+  ['CVE-2024-47223/patch.zip']='bbbea9157a668f42e6f2b7fe8341346aadefd11b31bd3674ec577b5b1f28e73a'
+  ['CVE-2025-52914/Patch_Micollab-10.0_SP1_FP1.tar.gz']='b0f0e8cc94975f48bd59de0bebc7e00e06cf3fa5146ec393b635cdd8d43327ef'
+  ['CVE-2025-52914/Patch_Micollab-9.8_SP3.tar.gz']='bbd3eb5374b9cc9e20e5b999aed9c8d101b3af655ea4bf36af614e3942af76d6'
+  ['MISA-2026-0006/AWV-11157_FixPatch_MAS_10.2SP1FP2_14July26.zip']='129da5f1b8c5f6a0f911bbb5d8535e009e9f85b646f5f97ad80330135ab4f79d'
+  ['MISA-2026-0006/AWV-11157_FixPatch_MAS_9.8SP3FP1_10July26.zip']='812f7ee2eaf859338bd766da251e85b03cdb42ef29f7fd6cad200c1c3727b35a'
+  ['MISA-2026-0012/AWV-11322_FixPatch_MAS_10.3_HF1.zip']='d4bd9801762340ab3304f191a32839563d92da963c40a224a845c91a370d3ec4'
+  ['MISA-2026-0012/MiCollab-10.3-AWC-Endpoint-Block-1.0.tar.gz']='5478630a3ca3f8015c88d09a62ae4e199d62de0f6cbbfa82c7ca0ca7f8dd54e6'
+  ['MISA-2026-0015/micollab-lockdown_V1.1.zip']='6a3edabb154254da5b9a98ac296484352c6f82b9a03252efd0b2b8884ea950aa'
+)
 
 # Paths on the MiCollab server
 SVC_CMD="/sbin/e-smith/service"
@@ -240,16 +263,45 @@ show_upgrade_warning() {
 # ============================================================================
 # 4. Download helpers
 # ============================================================================
-# Download patches/<path> from this repo into WORK_DIR, and cd there.
-# Sets PATCH_FILE to the downloaded file's name.
+# Make WORK_DIR (once per run): a new folder only root can open
+make_work_dir() {
+  [ -n "$WORK_DIR" ] && return 0
+  WORK_DIR="$WORK_PARENT/micollab-patches-$(date +%Y%m%d-%H%M%S)"
+  ( umask 077; mkdir "$WORK_DIR" ) || die "Failed to create $WORK_DIR"
+  print_info "Patches are downloaded to $WORK_DIR"
+}
+
+# Download patches/<path> from this repo into WORK_DIR, check its SHA256
+# against PATCH_SHA256, and cd there. Sets PATCH_FILE to the file's name.
 download_patch() {
-  local path="$1"
+  local path="$1" want got rc
   PATCH_FILE="${path##*/}"
-  cd "$WORK_DIR" || die "Failed to change directory to $WORK_DIR"
+  want="${PATCH_SHA256[$path]}"
+  [ -n "$want" ] || die "No checksum is pinned for $path. Not downloading it."
   command -v curl >/dev/null 2>&1 || die "curl is not installed, cannot download $PATCH_FILE"
+  command -v sha256sum >/dev/null 2>&1 || die "sha256sum is not installed, cannot check $PATCH_FILE"
+  make_work_dir
+  cd "$WORK_DIR" || die "Failed to change directory to $WORK_DIR"
+  rm -f "$PATCH_FILE"
   print_info "Downloading $PATCH_URL/$path"
-  curl -fL --insecure "$PATCH_URL/$path" -o "$PATCH_FILE" || die "Failed to download $PATCH_FILE"
-  print_success "Downloaded $PATCH_FILE to $WORK_DIR"
+  curl -fL "$PATCH_URL/$path" -o "$PATCH_FILE"
+  rc=$?
+  # 35/51/58/60/77/83: TLS or certificate problem, e.g. an old CA bundle on an
+  # old MSL. Retry without the certificate check: the SHA256 below still
+  # rejects anything but the exact file.
+  case "$rc" in
+    0) ;;
+    35|51|58|60|77|83)
+       print_error "TLS certificate check failed (curl exit $rc). Retrying without it; the file is still checked against its pinned SHA256."
+       curl -fL --insecure "$PATCH_URL/$path" -o "$PATCH_FILE" || die "Failed to download $PATCH_FILE" ;;
+    *) die "Failed to download $PATCH_FILE (curl exit $rc)" ;;
+  esac
+  got=$(sha256_of "$PATCH_FILE")
+  if [ "$got" != "$want" ]; then
+    rm -f "$PATCH_FILE"
+    die "Checksum mismatch for $PATCH_FILE (got ${got:-nothing}, expected $want). Deleted it, nothing installed from it."
+  fi
+  print_success "Downloaded $PATCH_FILE to $WORK_DIR (SHA256 verified)"
 }
 
 # Extract an archive in the current directory
@@ -1516,6 +1568,7 @@ REPORT_ON_EXIT=0
 on_exit() {
   local rc=$?
   [ "$REPORT_ON_EXIT" = 1 ] && print_report
+  [ -n "$WORK_DIR" ] && print_info "Downloaded patches (and Mitel's revert files) are in $WORK_DIR"
   [ -n "$DIALOG_THEME" ] && rm -f "$DIALOG_THEME"
   exit "$rc"
 }
