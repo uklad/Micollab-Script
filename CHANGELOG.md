@@ -1,5 +1,8 @@
 # Changelog
 
+## Complete offline version (with 3.5.0)
+- `tools/build-offline.sh --full` builds `micollab-patch-installer-offline-full.sh`: all options (1-13) with every pinned Mitel package appended as a tar archive (about 95 MB). Each package is SHA256-checked as it is unpacked. Too large for the repository, so it is built locally and listed in `.gitignore`.
+
 ## 3.5.0
 - **Option 12 now installs MiCollab Lockdown V2.0 build 5** (`micollab-lockdown_V2.0_build5.zip`), which replaces V1.1, following Mitel's "MiCollab Lockdown V2.0 Installation Guide":
   - **Versions:** 10.3 and later, 10.2.1.205 and 9.8.3.203 (was 10.3.0.18 only). On 10.2.1.205 and 9.8.3.203 the script notes that Mitel offers it only as a temporary measure there.

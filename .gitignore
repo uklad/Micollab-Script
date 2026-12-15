@@ -1,0 +1,5 @@
+# Complete offline installer (about 90 MB, over the size GitHub accepts well).
+# Build it locally with: bash tools/build-offline.sh --full
+micollab-patch-installer-offline-full.sh
+micollab-patch-installer-offline-full.sh.tmp
+micollab-patch-installer-offline-full.sh.script

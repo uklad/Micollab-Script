@@ -38,7 +38,7 @@ See [Advisories not covered](#advisories-not-covered) for the MiCollab advisorie
 
 ## Contents
 - [Quick start](#quick-start)
-  - [Offline: options 10-13 without GitHub](#offline-options-10-13-without-github)
+  - [Offline: options 10-13 without GitHub](#offline-options-10-13-without-github) (and the complete offline version)
 - [Requirements](#requirements)
 - [What it does](#what-it-does)
 - [What it doesn't do](#what-it-doesnt-do)
@@ -73,6 +73,12 @@ For a server that can't reach GitHub, `micollab-mitigations-offline.sh` holds op
 3. As root: `bash /root/micollab-mitigations-offline.sh` (add `--force` for option 11's force install).
 
 Each package is checked against its pinned SHA256 as it is unpacked, so a damaged copy stops with a checksum error before anything is installed.
+
+**Complete offline version (all options 1-13).** `micollab-patch-installer-offline-full.sh` is the whole installer with all 13 Mitel packages inside, about 95 MB. That's too large to keep in this repository, so build it yourself from a clone (Git Bash on Windows works):
+```
+bash tools/build-offline.sh --full
+```
+Copy it to the server in **binary** mode (it ends in a tar archive of the packages; don't open it in a text editor), then as root: `bash /root/micollab-patch-installer-offline-full.sh` (add `--force` for option 11's force install). It works like `script.sh`, with the same menu, checks and report, and every package is SHA256-checked as it is unpacked.
 
 ## Requirements
 - Run as **root** on the MiCollab server.
@@ -438,7 +444,9 @@ Micollab-Script/
 |                        options 10-13 with their packages inside, for servers
 |                        without GitHub access (generated, do not edit)
 |-- tools/build-offline.sh
-|                        builds micollab-mitigations-offline.sh from script.sh
+|                        builds micollab-mitigations-offline.sh from script.sh;
+|                        --full builds micollab-patch-installer-offline-full.sh
+|                        (all options, about 95 MB, not committed: .gitignore)
 |-- README.md            this file
 |-- CHANGELOG.md         what changed in each version
 |-- .gitattributes       keeps script.sh with Unix (LF) line endings
@@ -482,6 +490,6 @@ To add a patch:
 4. Write an `install_*` function and add it to `install_option()`. For an RPM patch, add entries to the `RPM_*` arrays and the option number to the RPM case in `run_check()` and `install_option()`.
 5. Bump `SCRIPT_VERSION`, and update this README and `CHANGELOG.md`.
 
-After changing `script.sh`, or the option 10, 11 or 12 package, rebuild the offline file with `bash tools/build-offline.sh` (Git Bash on Windows works) and commit it with the change. It checks each package against `PATCH_SHA256` before embedding it.
+After changing `script.sh`, or the option 10, 11 or 12 package, rebuild the offline file with `bash tools/build-offline.sh` (Git Bash on Windows works) and commit it with the change. It checks each package against `PATCH_SHA256` before embedding it. The complete version (`--full`) takes every package pinned in `PATCH_SHA256`, so a new patch is included automatically; build it when you need it.
 
 Keep `script.sh` with LF line endings (`.gitattributes` enforces this). A CRLF copy fails under bash on the server.

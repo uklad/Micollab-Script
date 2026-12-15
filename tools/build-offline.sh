@@ -15,17 +15,37 @@
 # Run from the repo root after changing script.sh or any of the packages:
 #   bash tools/build-offline.sh
 # Then commit script.sh and micollab-mitigations-offline.sh together.
+#
+# With --full it builds micollab-patch-installer-offline-full.sh instead: ALL
+# options (1-13) with every package script.sh pins (about 90 MB). The
+# packages are appended after the script as a plain tar archive (base64 would
+# take the file over GitHub's 100 MB limit), so that file is NOT committed:
+# it is in .gitignore. Build it when you need it and copy it to the server.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 SRC=script.sh
-OUT=micollab-mitigations-offline.sh
-PACKAGES=(
-  "MISA-2026-0012/AWV-11322_FixPatch_MAS_10.3_HF1.zip"
-  "MISA-2026-0012/MiCollab-10.3-AWC-Endpoint-Block-1.0.tar.gz"
-  "MISA-2026-0015/micollab-lockdown_V2.0_build5.zip"
-)
+FULL=0
+case "${1:-}" in
+  "")     ;;
+  --full) FULL=1 ;;
+  *)      echo "Usage: bash tools/build-offline.sh [--full]" >&2; exit 1 ;;
+esac
+
+if [ "$FULL" = 1 ]; then
+  OUT=micollab-patch-installer-offline-full.sh
+  # every package script.sh pins a checksum for
+  mapfile -t PACKAGES < <(sed -n "s/^  \['\([^']*\)'\]='[0-9a-f]\{64\}'.*/\1/p" "$SRC")
+  [ "${#PACKAGES[@]}" -gt 0 ] || { echo "build-offline: no PATCH_SHA256 entries in $SRC" >&2; exit 1; }
+else
+  OUT=micollab-mitigations-offline.sh
+  PACKAGES=(
+    "MISA-2026-0012/AWV-11322_FixPatch_MAS_10.3_HF1.zip"
+    "MISA-2026-0012/MiCollab-10.3-AWC-Endpoint-Block-1.0.tar.gz"
+    "MISA-2026-0015/micollab-lockdown_V2.0_build5.zip"
+  )
+fi
 
 die() { echo "build-offline: $*" >&2; exit 1; }
 
@@ -44,6 +64,96 @@ for p in "${PACKAGES[@]}"; do
   [ "$got" = "$want" ] || die "patches/$p does not match its PATCH_SHA256 in $SRC"
 done
 
+if [ "$FULL" = 1 ]; then
+{
+  cat <<EOF
+#!/bin/bash
+#
+# MiCollab Patch Installer - complete offline version
+# https://github.com/uklad/Micollab-Script
+#
+# GENERATED FILE - do not edit. Built by tools/build-offline.sh --full from
+# script.sh v$version (commit $commit).
+#
+# All options (1-13) of the MiCollab Patch Installer, for servers that can't
+# reach GitHub. Every Mitel package the script uses is appended to this file
+# as a tar archive, after the __MICOLLAB_PAYLOAD__ line. Nothing is
+# downloaded; each package is checked against the same pinned SHA256 as
+# script.sh before it is used.
+#
+# Copy this file to the server in BINARY mode (WinSCP: Transfer settings -
+# Binary) and never open it in a text editor. Then as root:
+#   bash micollab-patch-installer-offline-full.sh [--force]
+#
+EOF
+  sed '1d;$d' "$SRC"
+
+  cat <<'EOF'
+
+# ============================================================================
+# Complete offline build (tools/build-offline.sh --full): packages are read
+# from the tar archive at the end of this file instead of downloaded
+# ============================================================================
+SCRIPT_VERSION="$SCRIPT_VERSION-offline-full"
+
+# This file's absolute path, worked out now: download_patch changes directory
+OFFLINE_SELF=$(readlink -f "$0" 2>/dev/null || echo "$0")
+
+# Print an embedded package (patches/<path>) to stdout
+offline_payload() {
+  local line
+  [ -r "$OFFLINE_SELF" ] || return 1
+  line=$(grep -an '^__MICOLLAB_PAYLOAD__$' "$OFFLINE_SELF" | head -n 1 | cut -d: -f1)
+  [ -n "$line" ] || return 1
+  tail -n +"$((line + 1))" "$OFFLINE_SELF" | tar -xOf - "patches/$1" 2>/dev/null
+}
+
+# Same contract as script.sh's download_patch: write patches/<path> into
+# WORK_DIR, check its pinned SHA256, cd there, set PATCH_FILE
+download_patch() {
+  local path="$1" want got
+  PATCH_FILE="${path##*/}"
+  want="${PATCH_SHA256[$path]}"
+  [ -n "$want" ] || die "No checksum is pinned for $path."
+  command -v tar >/dev/null 2>&1 || die "tar is not installed, cannot unpack $PATCH_FILE"
+  command -v sha256sum >/dev/null 2>&1 || die "sha256sum is not installed, cannot check $PATCH_FILE"
+  make_work_dir
+  cd "$WORK_DIR" || die "Failed to change directory to $WORK_DIR"
+  if ! offline_payload "$path" > "$PATCH_FILE"; then
+    rm -f "$PATCH_FILE"
+    die "$PATCH_FILE could not be unpacked from $OFFLINE_SELF. The file is damaged: copy it again in binary mode."
+  fi
+  got=$(sha256_of "$PATCH_FILE")
+  if [ "$got" != "$want" ]; then
+    rm -f "$PATCH_FILE"
+    die "Checksum mismatch for the embedded $PATCH_FILE (got ${got:-nothing}). This file is damaged: copy it again in binary mode."
+  fi
+  print_success "Unpacked $PATCH_FILE to $WORK_DIR (SHA256 verified)"
+}
+
+usage() {
+  cat <<USAGE
+MiCollab Patch Installer - complete offline version v$SCRIPT_VERSION
+All options (1-13). Nothing is downloaded: every Mitel package is inside
+this file.
+Usage: bash micollab-patch-installer-offline-full.sh [--force]
+  --force     option 11 (AWV Endpoint Block, $EB_PKG):
+              run Mitel's install.sh --force on any MiCollab version, and
+              install it again even if it is already installed
+  -h, --help  show this help
+USAGE
+}
+
+main "$@"
+exit $?
+EOF
+} > "$OUT.script"
+  bash -n "$OUT.script" || die "syntax check of the output failed"
+  # Bash stops at "exit" above and never reads the archive after the marker
+  { cat "$OUT.script"; printf '__MICOLLAB_PAYLOAD__\n'
+    tar -cf - --owner=0 --group=0 --numeric-owner "${PACKAGES[@]/#/patches/}"; } > "$OUT.tmp"
+  rm -f "$OUT.script"
+else
 {
   cat <<EOF
 #!/bin/bash
@@ -142,6 +252,7 @@ EOF
 } > "$OUT.tmp"
 
 bash -n "$OUT.tmp" || die "syntax check of the output failed"
+fi
 mv "$OUT.tmp" "$OUT"
 chmod 755 "$OUT" 2>/dev/null || true
-echo "Built $OUT from script.sh v$version (commit $commit), $(wc -c < "$OUT") bytes"
+echo "Built $OUT from script.sh v$version (commit $commit), ${#PACKAGES[@]} packages, $(wc -c < "$OUT") bytes"

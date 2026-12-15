@@ -4,7 +4,7 @@
 # https://github.com/uklad/Micollab-Script
 #
 # GENERATED FILE - do not edit. Built by tools/build-offline.sh from
-# script.sh v3.5.0 (commit c471e9c+uncommitted).
+# script.sh v3.5.0 (commit ecc457e).
 #
 # Options 10, 11, 12 and 13 of the MiCollab Patch Installer, for servers
 # that can't reach GitHub. Mitel's packages are inside this file; nothing is
