@@ -1,6 +1,6 @@
 #!/bin/bash
 #------------------------------------------------------------------------------
-# micollab-ioc-check.sh  v1.7  (2026-12-11)
+# micollab-ioc-check.sh  v1.8  (2026-12-11)
 #
 # Read-only compromise check for Mitel MiCollab (MSL) servers. It uses:
 #   [A] the indicators and artifacts published by Accenture APEX Labs for the
@@ -53,7 +53,7 @@
 #------------------------------------------------------------------------------
 set -u
 export LC_ALL=C
-VERSION="1.7"
+VERSION="1.8"
 PROG=${0##*/}
 SOURCE_URL="https://accenture.github.io/cyber-intelligence/micollab-exploitation/"
 
@@ -173,6 +173,13 @@ IR_BACKDOOR_RE='(^|/)(\.7d1ulz6g|\.92au5uib|\.vp1pwrzu|\.z0s7pkdl|\.xk0c535syg\.
 IR_BACKDOOR_STR='\.7d1ulz6g|\.92au5uib|\.xk0c535syg|\.ceqd2ipxv4|\.97pnhrqlqt|\.6law8tepa8'
 # The dropper's SSH key (comment awv-persist)
 IR_SSH_KEY='AAAAC3NzaC1lZDI1NTE5AAAAIBayirQ3BpSyIrITRYKFZKAe88LnRNmRPvHLAhfmaFHb'
+# The same random-name shapes, for new installs (only matched inside the
+# folders the actor used): backdoor folder ~/.local/share/.<8 a-z0-9 with a
+# digit>, loader/backdoor .<10 a-z0-9>.js, 12-hex .service / .desktop, and AWC
+# slides files k<4 digits>.sh, p<8 hex>.shtml, o<5 digits>.txt
+IR_RAND_DIR_PATH='/\.local/share/\.[a-z0-9]*[0-9][a-z0-9]*(/|$)'
+IR_RAND_UNIT_RE='/[0-9a-f]{12}\.(service|desktop)$'
+IR_RAND_SLIDES_RE='/(k[0-9]{4}\.sh|p[0-9a-f]{8}\.shtml|o[0-9]{5}\.txt)$'
 # Strings in crontabs, logs and history: the beacon, the web shell, the SSH
 # key comment, and the C2 URL paths
 IR_STR_RE='\.awvc|awvhelp\.jsp|awv-persist|/beat\?h=|/f/(master|s1|s2|scan3|files2|tch)\.sh'
@@ -653,6 +660,54 @@ if [ -s "$EV/backdoor-hits.txt" ]; then
 else
   finding OK BACKDOOR "No known backdoor folders, scripts, services or autostart entries"
 fi
+# 5b.3b The backdoor's random-name shapes, for installs under new names:
+#   ~/.local/share/.<8 chars a-z0-9, with a digit>/  (e.g. .7d1ulz6g, .92au5uib)
+#     holding its own node binary or a .<10 chars>.js (e.g. .xk0c535syg.js)
+#   ~/.config/systemd/user/<12 hex>.service, ~/.config/autostart/<12 hex>.desktop
+: > "$EV/backdoor-random.txt"
+for h in /root /home/* /var/lib/*; do
+  [ -d "$h/.local/share" ] && find "$h/.local/share" -mindepth 1 -maxdepth 1 -type d -name '.*' 2>/dev/null \
+    | grep -E '/\.[a-z0-9]{8}$' | grep -E '/\.[a-z]*[0-9]' | while IFS= read -r d; do
+        inner=$(find "$d" -maxdepth 4 -regextype posix-extended -type f \( -path '*/bin/node' -o -regex '.*/\.[a-z0-9]{10}\.js' \) 2>/dev/null | head -n 5 | xargs)
+        if [ -n "$inner" ]; then echo "CRIT $d | $inner"; else echo "HIGH $d | (no node or .<10 chars>.js inside)"; fi
+      done >> "$EV/backdoor-random.txt"
+  for d in "$h/.config/systemd/user" "$h/.config/autostart"; do
+    [ -d "$d" ] && find "$d" -maxdepth 1 -type f 2>/dev/null | grep -E -- "$IR_RAND_UNIT_RE" | while IFS= read -r f; do
+      ex=$(grep -m1 -E '^(Exec|ExecStart)=' "$f" 2>/dev/null | cut -c1-200)
+      if echo "$ex" | grep -Eq -- "$IR_RAND_DIR_PATH"; then echo "CRIT $f | $ex"; else echo "HIGH $f | $ex"; fi
+    done >> "$EV/backdoor-random.txt"
+  done
+done
+# Leave out what the known-name check already reported
+grep -v -F -f <(sed 's/$/ |/' "$EV/backdoor-hits.txt"; echo '^$') "$EV/backdoor-random.txt" > "$EV/backdoor-random.tmp" 2>/dev/null; mv -f "$EV/backdoor-random.tmp" "$EV/backdoor-random.txt"
+if grep -q '^CRIT' "$EV/backdoor-random.txt"; then
+  finding CRIT BACKDOOR "Backdoor-shaped names under new random names: a hidden ~/.local/share/.<8 chars> folder with its own node or .<10 chars>.js, or a 12-hex service / autostart entry that starts one"
+  sample "$EV/backdoor-random.txt" 10
+elif [ -s "$EV/backdoor-random.txt" ]; then
+  finding HIGH BACKDOOR "Names shaped like the backdoor's (hidden ~/.local/share/.<8 chars> folder, or 12-hex service / autostart entry): check them"
+  sample "$EV/backdoor-random.txt" 10
+fi
+sed -E 's/^[A-Z]+ //; s/ \|.*//' "$EV/backdoor-random.txt" | while IFS= read -r f; do
+  if [ -f "$f" ]; then preserve "$f"; else find "$f" -maxdepth 1 -type f -name '.*' 2>/dev/null | head -n 20 | while IFS= read -r g; do preserve "$g"; done; fi
+done
+# ... and the .<10 chars>.js files found deeper in those folders (not the
+# node binary: a stock program, and large)
+sed -n 's/^[A-Z]* [^|]* | //p' "$EV/backdoor-random.txt" | tr ' ' '\n' | grep -E '/\.[a-z0-9]{10}\.js$' \
+  | while IFS= read -r f; do preserve "$f"; done
+# 5b.3c AWC slides files shaped like the actor's: k<4 digits>.sh,
+# p<8 hex>.shtml (server-side-include command pages), o<5 digits>.txt
+# (command output read back through vcs_access_file.cgi)
+: > "$EV/awc-slides-random.txt"
+[ -d /home/e-smith/awc/slides ] && find /home/e-smith/awc/slides -xdev -maxdepth 4 -type f 2>/dev/null \
+  | grep -E -- "$IR_RAND_SLIDES_RE" | grep -v -x -F -f <(cat "$EV/ir-files.txt"; echo) > "$EV/awc-slides-random.txt"
+if grep -Eq '\.(sh|shtml)$' "$EV/awc-slides-random.txt"; then
+  finding CRIT AWC-SLIDES "Scripts / .shtml pages in the AWC slides folder named like the actor's (k<4 digits>.sh, p<8 hex>.shtml)"
+  sample "$EV/awc-slides-random.txt" 10
+elif [ -s "$EV/awc-slides-random.txt" ]; then
+  finding HIGH AWC-SLIDES "o<5 digits>.txt files in the AWC slides folder (the actor's command output was named like this): check them"
+  sample "$EV/awc-slides-random.txt" 10
+fi
+while IFS= read -r f; do preserve "$f"; done < "$EV/awc-slides-random.txt"
 # 5b.4 The dropper's SSH key (comment awv-persist)
 find /root /home /var/lib /usr/awc /opt/intertel /var/tmp /tmp -xdev -maxdepth 5 -name 'authorized_keys*' -type f -exec grep -HnE "awv-persist|$IR_SSH_KEY" {} + 2>/dev/null > "$EV/ssh-key-hits.txt"
 if [ -s "$EV/ssh-key-hits.txt" ]; then
@@ -791,7 +846,7 @@ for p in /proc/[0-9]*; do
   case "$cwd" in /tmp*|/var/tmp*|/dev/shm*|*pictures*) why+="cwd=$cwd ";; esac
   # [I] The root Node.js backdoor (known folder / script names), the beacon
   # and the actors' servers
-  echo "$exe $cmd" | grep -Eq -- "$IR_BACKDOOR_STR" && why+="backdoor "
+  echo "$exe $cmd" | grep -Eq -- "$IR_BACKDOOR_STR|$IR_RAND_DIR_PATH" && why+="backdoor "
   echo "$cmd" | grep -Eq -- "$IR_IP_RE|$IR_DOMAIN_RE|$IR_STR_RE" && why+="cmdline "
   [ -n "$why" ] && printf '%s pid=%s user=%s exe=%s :: %s\n' "$why" "$pid" "$(stat -c %U "$p" 2>/dev/null)" "$exe" "$cmd" >> "$EV/proc-suspicious.txt"
 done
