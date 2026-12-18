@@ -10,7 +10,7 @@
 >
 > If you don't accept this, don't use the script.
 
-A bash script (v3.6.0) for Mitel MiCollab servers (6.0 to 10.3). It checks which Mitel security patches the server needs, installs the ones you tick, verifies them, and prints a status report.
+A bash script (v3.6.1) for Mitel MiCollab servers (6.0 to 10.3). It checks which Mitel security patches the server needs, installs the ones you tick, verifies them, and prints a status report.
 
 ## Contents
 - [Quick start](#quick-start)
@@ -58,7 +58,7 @@ Both have Mitel's packages inside, checked by SHA256 as they are unpacked. A dam
 | 10 | 10.3.0.18 | MISA-2026-0012 (CVE-2026-133275, 133303, 133311, 133323, 133324) | 10.3.0.18 | **Restarts AWV** |
 | 11 | 10.2.x / 10.3.x | MISA-2026-0012 mitigation: AWV Endpoint Block | never | **Disables AWV.** Only for sites that don't use AWV |
 | 12 | 10.3 and later, 10.2.1.205, 9.8.3.203 | MISA-2026-0015 mitigation: MiCollab Harden | never | **Blocks Internet access except MiCollab Client.** Asks for settings first |
-| 13 | any with AWV | MISA-2026-0012 mitigation: Disable AWV services | never | **Stops AWV, also after a reboot.** Only for sites that don't use AWV |
+| 13 | with AWV, below 10.3.0.105 | MISA-2026-0012 mitigation: Disable AWV services | never (not required on 10.3 HF1 and later) | **Stops AWV, also after a reboot.** Only for sites that don't use AWV |
 
 **MISA-2026-0015** (actively exploited) is fixed by upgrading to **MiCollab 10.3 HF1 (10.3.0.105)**. Option 12 reduces exposure but doesn't fix it.
 
@@ -151,7 +151,7 @@ Mitel's hardening script `micollab-harden-v3.0` build 3 (KB000129466). It replac
 - To remove both Harden and the AWV Endpoint Block, uninstall Harden first.
 
 ### Option 13 - Disable AWV services
-Does the same as Server Manager's **Stop AWV services**, but it also survives a reboot: it sets each AWV service to `disabled`, stops it, and refreshes the firewall. Only for sites that **don't use AWV**. You must confirm it (the default is No).
+Not required on 10.3 HF1 (10.3.0.105) and later, where AWV is disabled by default: the option is skipped there. On older versions it does the same as Server Manager's **Stop AWV services**, but it also survives a reboot: it sets each AWV service to `disabled`, stops it, and refreshes the firewall. Only for sites that **don't use AWV**. You must confirm it (the default is No).
 - It writes `/root/awv-enable.sh` first. Run that to turn AWV back on.
 - It doesn't block the AWV web paths where MISA-2026-0012 was exploited, so use it as well as option 10 or 11, not instead of them.
 - AWV can come back after **Start All** on the AWV page, an AWV patch or a MiCollab upgrade. Check again after any of those.

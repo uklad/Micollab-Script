@@ -4,7 +4,7 @@
 # https://github.com/uklad/Micollab-Script
 #
 # GENERATED FILE - do not edit. Built by tools/build-offline.sh from
-# script.sh v3.6.0 (commit a26cf66+uncommitted).
+# script.sh v3.6.1 (commit b46333d+uncommitted).
 #
 # Options 10, 11, 12 and 13 of the MiCollab Patch Installer, for servers
 # that can't reach GitHub. Mitel's packages are inside this file; nothing is
@@ -51,7 +51,7 @@
 # ============================================================================
 # 1. Settings
 # ============================================================================
-SCRIPT_VERSION="3.6.0"
+SCRIPT_VERSION="3.6.1"
 
 FORCE_EB=0                            # --force: force-install option 11
 
@@ -166,7 +166,7 @@ declare -A OPT_VERSIONS=(
   [10]='10.3.0.18 (10.3)'
   [11]='10.2.x / 10.3.x'
   [12]='10.3+, 10.2.1.205, 9.8.3.203'
-  [13]='any with AWV'
+  [13]='with AWV, below 10.3.0.105'
 )
 # What each option fixes
 declare -A OPT_FIXES=(
@@ -634,6 +634,10 @@ awv_svc_running() {
   esac
   return 1
 }
+# MiCollab 10.3 HF1 (10.3.0.105) and later disable AWV by default, so option
+# 13 is not required there
+awv_off_by_default() { ! version_lt "$MasVersion" "$LD_HF1"; }
+
 check_awv_disabled() {
   local svc st ndis=0 enabled="" running=""
   reset_check
@@ -713,7 +717,7 @@ check_all_options() {
           STATE[$opt]=recommended; MENU_STATUS[$opt]="RECOMMENDED"
         elif { [ "$opt" = 11 ] && { [[ "$MasVersion" == 10.[23].* ]] || [ "$FORCE_EB" = 1 ]; }; } ||
              { [ "$opt" = 12 ] && ld_supported "$MasVersion"; } ||
-             { [ "$opt" = 13 ] && awv_present; }; then
+             { [ "$opt" = 13 ] && awv_present && ! awv_off_by_default; }; then
           STATE[$opt]=optional;    MENU_STATUS[$opt]="Optional"
         else
           STATE[$opt]=not-required; MENU_STATUS[$opt]="Not required"
@@ -1186,10 +1190,15 @@ Install now?" 21 "$w" 2>/dev/null; then
 # skips it at boot, stops it (same order as the AWV admin page's Stop All), and
 # refreshes the firewall (remoteaccess-update), which closes cpctl's TCP 4443.
 # Writes AWV_ENABLE_SCRIPT first, so AWV can be turned back on.
-# Returns 0 = done, 1 = no AWV services, 2 = not confirmed, 3 = failed
+# Returns 0 = done, 1 = no AWV services, 2 = not confirmed, 3 = failed,
+# 4 = not required (10.3 HF1 and later disable AWV by default)
 install_awv_disable() {
   local svc stop_list start_list links wss failed="" line
 
+  if awv_off_by_default; then
+    print_info "Option 13 is not required on MiCollab 10.3 HF1 ($LD_HF1) and later (this server: $MasVersion): AWV is disabled by default. Skipping."
+    return 4
+  fi
   if [ ! -x "$SVC_CMD" ] || ! awv_present; then
     print_error "No AWV services found on this server (or $SVC_CMD is missing). Skipping."
     return 1
@@ -1311,6 +1320,7 @@ install_option() {
     13)       install_awv_disable
               case $? in
                 1) RUN_RESULT[13]="Skipped (no AWV services)"; return ;;
+                4) RUN_RESULT[13]="Skipped (not required)"; return ;;
                 2) RUN_RESULT[13]="Skipped (not confirmed)"; return ;;
                 3) RUN_RESULT[13]="Failed"; VERIFY_FAILED="$VERIFY_FAILED 13"; return ;;
               esac ;;
@@ -1620,12 +1630,15 @@ print_report() {
           fi ;;
       esac
     fi
-    # Option 13 is an optional mitigation too (any server with AWV)
+    # Option 13 is an optional mitigation too (any server with AWV, before
+    # 10.3 HF1, which disables AWV by default)
     if [ "$opt" = 13 ]; then
       case "$status" in
         Installed) notes="AWV services disabled, also after a reboot (turn back on: $AWV_ENABLE_SCRIPT)" ;;
         "Not required")
-          if awv_present; then
+          if awv_off_by_default; then
+            notes="Not required on 10.3 HF1 ($LD_HF1) and later: AWV is disabled by default"
+          elif awv_present; then
             status="Not installed"; notes="Optional: only for sites that do not use AWV"
           fi ;;
       esac

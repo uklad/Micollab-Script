@@ -1,5 +1,8 @@
 # Changelog
 
+## 3.6.1
+- **Option 13 (Disable AWV services) is not required on MiCollab 10.3 HF1 (10.3.0.105) and later**, where AWV is disabled by default. It is shown as `Not required` in the menu and report, and is skipped (`Skipped (not required)`) if ticked.
+
 ## 3.6.0
 - **Option 12 now installs MiCollab Harden v3.0 build 3** (`micollab-harden-v3.0_build3.zip`), which replaces micollab-lockdown V2.0, following Mitel's "MiCollab-Harden Installation Guide" v3:
   - **Upgrade from micollab-lockdown V1.0 / V1.1 / V2.0:** the installed check shows it as `Incomplete` until micollab-harden is installed on top. The questions offer the stored micollab-lockdown settings.
