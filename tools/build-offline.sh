@@ -1,13 +1,13 @@
 #!/bin/bash
 #
 # Builds micollab-mitigations-offline.sh: options 10, 11, 12 and 13 of script.sh
-# (MISA-2026-0012 patch, AWV Endpoint Block, MiCollab Lockdown, Disable AWV
+# (MISA-2026-0012 patch, AWV Endpoint Block, MiCollab Harden, Disable AWV
 # services) in a single file that runs on a MiCollab server without
 # connecting to GitHub.
 #
 # The output is script.sh itself, with:
 #   - the menu limited to options 10, 11, 12 and 13
-#   - Mitel's three packages (option 10 patch, Endpoint Block, Lockdown)
+#   - Mitel's three packages (option 10 patch, Endpoint Block, Harden)
 #     embedded as base64
 #   - download_patch() replaced: it unpacks the package from the file instead
 #     of downloading it, then checks the same pinned SHA256 as script.sh
@@ -43,7 +43,7 @@ else
   PACKAGES=(
     "MISA-2026-0012/AWV-11322_FixPatch_MAS_10.3_HF1.zip"
     "MISA-2026-0012/MiCollab-10.3-AWC-Endpoint-Block-1.0.tar.gz"
-    "MISA-2026-0015/micollab-lockdown_V2.0_build5.zip"
+    "MISA-2026-0015/micollab-harden-v3.0_build3.zip"
   )
 fi
 
@@ -169,7 +169,7 @@ else
 # downloaded:
 #   10  MISA-2026-0012 patch for MiCollab 10.3.0.18 (AWV-11322 HF1, awc-audio-newupg-10.3.0.8)
 #   11  MISA-2026-0012 mitigation: AWV Endpoint Block (MiCollab-10.3-AWC-Endpoint-Block-1.0)
-#   12  MISA-2026-0015 mitigation: MiCollab Lockdown (micollab-lockdown_V2.0 build 5)
+#   12  MISA-2026-0015 mitigation: MiCollab Harden (micollab-harden-v3.0 build 3)
 #   13  MISA-2026-0012 mitigation: Disable AWV services
 #
 # Copy this file to the server (keep LF line endings, e.g. WinSCP in binary
@@ -236,7 +236,7 @@ download_patch() {
 usage() {
   cat <<USAGE
 MiCollab mitigations - offline installer v$SCRIPT_VERSION
-Options 10-13 (MISA-2026-0012 patch, AWV Endpoint Block, MiCollab Lockdown,
+Options 10-13 (MISA-2026-0012 patch, AWV Endpoint Block, MiCollab Harden,
 Disable AWV services).
 Nothing is downloaded: Mitel's packages are inside this file.
 Usage: bash micollab-mitigations-offline.sh [--force]

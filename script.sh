@@ -32,7 +32,7 @@
 # ============================================================================
 # 1. Settings
 # ============================================================================
-SCRIPT_VERSION="3.5.0"
+SCRIPT_VERSION="3.6.0"
 
 FORCE_EB=0                            # --force: force-install option 11
 
@@ -61,7 +61,7 @@ declare -A PATCH_SHA256=(
   ['MISA-2026-0006/AWV-11157_FixPatch_MAS_9.8SP3FP1_10July26.zip']='812f7ee2eaf859338bd766da251e85b03cdb42ef29f7fd6cad200c1c3727b35a'
   ['MISA-2026-0012/AWV-11322_FixPatch_MAS_10.3_HF1.zip']='d4bd9801762340ab3304f191a32839563d92da963c40a224a845c91a370d3ec4'
   ['MISA-2026-0012/MiCollab-10.3-AWC-Endpoint-Block-1.0.tar.gz']='5478630a3ca3f8015c88d09a62ae4e199d62de0f6cbbfa82c7ca0ca7f8dd54e6'
-  ['MISA-2026-0015/micollab-lockdown_V2.0_build5.zip']='a5948d9f8ded8b892c7b49f31b49e6588b37010a4faeaae876843af09d5bd208'
+  ['MISA-2026-0015/micollab-harden-v3.0_build3.zip']='b1f3137d5a57d516623f4a2e93df077d87940e4029994488815d773bffe2b730'
 )
 
 # Paths on the MiCollab server
@@ -90,20 +90,23 @@ declare -A EB_TEMPLATE_SHA256=(
 )
 EB_CPCTL_ORIG="/root/awc-endpoint-block-patch/cpctl-access.orig"   # cpctl value the Endpoint Block replaced
 
-# MiCollab Lockdown (option 12, MISA-2026-0015). Extracted to LD_DIR, as in
-# Mitel's installation guide, so test / status / uninstall can be run later.
+# MiCollab Harden (option 12, MISA-2026-0015): micollab-harden-v3.0, which
+# replaces micollab-lockdown V1.x / V2.0. Extracted to LD_DIR, as in Mitel's
+# installation guide, so test / status / uninstall can be run later.
 LD_DIR="/root"
-LD_ZIP="micollab-lockdown_V2.0_build5.zip"
-LD_PKG="micollab-lockdown_V2.0"       # folder inside the zip
-LD_SCRIPT="micollab-lockdown_V2.0"
-LD_SCRIPT_SHA256="dd9111809daea301eb6e3ccf7aff4eec4a64778baf91f4d66a8a3963e4629fe8"   # from Mitel's V2.0 guide
-LD_VERSION="2.0"                      # version and build the script stores
-LD_BUILD=5
-LD_DBKEY="micollab-lockdown"          # its record in the configuration db
-LD_LATE_ACTION="/etc/e-smith/events/actions/micollab-lockdown-late"   # V2.0
-LD_PROXY_SERVICE="micollab-wsp-proxy" # V2.0: filter proxy in front of TCP 36008
-# MiCollab versions the lockdown supports: 10.3 and later, exactly 10.2.1.205,
-# exactly 9.8.3.203 (Mitel's V2.0 guide, section 2)
+LD_ZIP="micollab-harden-v3.0_build3.zip"
+LD_PKG="micollab-harden-v3.0"         # folder inside the zip
+LD_SCRIPT="micollab-harden-v3.0"
+LD_SCRIPT_SHA256="540abc61ac619ff04000ad0413ed7fd727973afccc3d18bbc7fe793610f5ed2d"   # from Mitel's guide
+LD_VERSION="3.0"                      # version and build the script stores
+LD_BUILD=3
+LD_DBKEY="micollab-harden"            # its record in the configuration db
+LD_OLD_DBKEY="micollab-lockdown"      # the record of micollab-lockdown V1.x / V2.0
+LD_LATE_ACTION="/etc/e-smith/events/actions/micollab-harden-late"
+LD_PROXY_SERVICE="micollab-wsp-proxy" # filter proxy in front of TCP 36008
+LD_HF1="10.3.0.105"                   # MiCollab 10.3 HF1
+# MiCollab versions the script supports: 10.3 and later, exactly 10.2.1.205,
+# exactly 9.8.3.203 (Mitel's guide section 2; the script's own mas_supported)
 ld_supported() {
   case "$1" in
     10.2.1.205|9.8.3.203) return 0 ;;
@@ -112,12 +115,12 @@ ld_supported() {
   return 1
 }
 LD_FRAGMENTS=(
-  "/etc/e-smith/templates-custom/etc/httpd/conf/httpd.conf/VirtualHosts/05MiCollabLockdown"
-  "/etc/e-smith/templates-custom/etc/httpd/conf/httpd.conf/SoapVirtualHosts/24MiCollabLockdown"
-  "/etc/e-smith/templates-custom/etc/httpd/conf/httpd.conf/99MiCollabLockdown"
-  "/etc/e-smith/templates-custom/etc/rc.d/init.d/masq/90local_chk05MiCollabLockdown"
+  "/etc/e-smith/templates-custom/etc/httpd/conf/httpd.conf/VirtualHosts/05MiCollabHarden"
+  "/etc/e-smith/templates-custom/etc/httpd/conf/httpd.conf/SoapVirtualHosts/24MiCollabHarden"
+  "/etc/e-smith/templates-custom/etc/httpd/conf/httpd.conf/99MiCollabHarden"
+  "/etc/e-smith/templates-custom/etc/rc.d/init.d/masq/90local_chk05MiCollabHarden"
 )
-LD_ACTION="/etc/e-smith/events/actions/micollab-lockdown-enforce"
+LD_ACTION="/etc/e-smith/events/actions/micollab-harden-enforce"
 MASQ="/etc/rc.d/init.d/masq"
 DB_CONFIG_FILE="/home/e-smith/db/configuration"
 TUG_INI="/etc/tug/tug.ini"
@@ -159,7 +162,7 @@ declare -A OPT_FIXES=(
   [9]='MISA-2026-0006'
   [10]='MISA-2026-0012 (CVE-2026-133275, 133303, 133311, 133323, 133324)'
   [11]='MISA-2026-0012 mitigation: AWV Endpoint Block'
-  [12]='MISA-2026-0015 mitigation: MiCollab Lockdown'
+  [12]='MISA-2026-0015 mitigation: MiCollab Harden'
   [13]='MISA-2026-0012 mitigation: Disable AWV services'
 )
 # Side effects to warn about in the menu
@@ -520,44 +523,58 @@ check_endpoint_block() {
   return 2
 }
 
-# --- Option 12: MiCollab Lockdown (MISA-2026-0015, 10.3.0.18 only).
-# The lockdown script keeps its settings in the configuration db record
-# micollab-lockdown (Level, Topology, ChatMode, Build). Installed when that
-# record exists, its four template fragments and enforce hook are there, the
-# live httpd.conf and masq carry its rules, and the stored build is this one.
+# --- Option 12: MiCollab Harden (MISA-2026-0015).
+# micollab-harden keeps its settings in the configuration db record
+# micollab-harden (Level, Topology, Version, Build). Installed when that record
+# exists, its four template fragments and enforce / late event actions are
+# there, the live httpd.conf and masq carry its rules, the TCP 36008 filter
+# proxy runs, and the stored version / build is this one.
+# micollab-lockdown V1.x / V2.0 (record micollab-lockdown) counts as
+# incomplete: micollab-harden installs on top and keeps its settings.
 # Sets LD_SETTINGS to a summary of the stored settings.
-ld_db() { "$DB_CMD" configuration getprop "$LD_DBKEY" "$1" 2>/dev/null; }
+ld_db()     { "$DB_CMD" configuration getprop "$LD_DBKEY" "$1" 2>/dev/null; }
+ld_old_db() { "$DB_CMD" configuration getprop "$LD_OLD_DBKEY" "$1" 2>/dev/null; }
+# A stored setting: micollab-harden's, else micollab-lockdown's (upgrade)
+ld_setting() {
+  local v
+  v=$(ld_db "$1"); [ -z "$v" ] && [ -z "$(ld_db Level)" ] && v=$(ld_old_db "$1")
+  printf '%s' "$v"
+}
 check_lockdown() {
   local f build ver newer=0
   reset_check; LD_SETTINGS=""
-  [ -n "$(ld_db Level)" ] || return 1
+  if [ -z "$(ld_db Level)" ]; then
+    [ -n "$(ld_old_db Level)" ] || return 1
+    # micollab-lockdown V1.x / V2.0 only: install micollab-harden on top
+    ver=$(ld_old_db Version)
+    LD_SETTINGS="micollab-lockdown V${ver:-1.x}, topology $(ld_old_db Topology), level $(ld_old_db Level)"
+    CHECK_WHEN=$(file_date "/etc/e-smith/templates-custom/etc/httpd/conf/httpd.conf/99MiCollabLockdown")
+    CHECK_MISSING="micollab-lockdown V${ver:-1.x} installed, not micollab-harden $LD_VERSION (install again to upgrade)"
+    return 2
+  fi
   ver=$(ld_db Version); build=$(ld_db Build)
-  LD_SETTINGS="V${ver:-1.x} build ${build:-?}, topology $(ld_db Topology), level $(ld_db Level), chat $(ld_db ChatMode)"
+  LD_SETTINGS="micollab-harden ${ver:-?} build ${build:-?}, topology $(ld_db Topology), level $(ld_db Level)"
   CHECK_WHEN=$(file_date "${LD_FRAGMENTS[0]}")
   for f in "${LD_FRAGMENTS[@]}"; do [ -f "$f" ] || CHECK_MISSING+="${f##*/}, "; done
   [ -x "$LD_ACTION" ] || CHECK_MISSING+="enforce hook, "
-  grep -q "micollab-lockdown: server-wide rules" "$HTTPD_CONF" 2>/dev/null || CHECK_MISSING+="httpd.conf rules, "
-  grep -q "micollab-lockdown: LAN-side" "$MASQ" 2>/dev/null || CHECK_MISSING+="masq rules, "
-  # Older than V2.0 build 5 (V1.0 / V1.1, or an earlier V2.0 build): install
-  # again to upgrade; V2.0 keeps the stored settings
+  [ -x "$LD_LATE_ACTION" ] || CHECK_MISSING+="late event action, "
+  grep -q "micollab-harden: server-wide rules" "$HTTPD_CONF" 2>/dev/null || CHECK_MISSING+="httpd.conf rules, "
+  grep -q "micollab-harden: LAN-side" "$MASQ" 2>/dev/null || CHECK_MISSING+="masq rules, "
+  if command -v systemctl >/dev/null 2>&1; then
+    [ "$(systemctl is-active "$LD_PROXY_SERVICE" 2>/dev/null)" = active ] || CHECK_MISSING+="WSP filter proxy not running, "
+  fi
+  # micollab-harden 1.0 (builds 1-2) or an earlier 3.0 build: install again
   if [ -z "$ver" ] || version_lt "$ver" "$LD_VERSION"; then
-    CHECK_MISSING+="V${ver:-1.x} installed, not V$LD_VERSION (install again to upgrade), "
+    CHECK_MISSING+="${ver:-an earlier version} installed, not $LD_VERSION (install again to upgrade), "
   elif [ "$ver" = "$LD_VERSION" ] && [[ "$build" =~ ^[0-9]+$ ]] && [ "$build" -lt "$LD_BUILD" ]; then
     CHECK_MISSING+="build $build installed, not $LD_BUILD (install again), "
   elif version_lt "$LD_VERSION" "$ver" || { [[ "$build" =~ ^[0-9]+$ ]] && [ "$build" -gt "$LD_BUILD" ]; }; then
     newer=1
   fi
-  # V2.0 parts: the late event action and the TCP 36008 filter proxy
-  if [ "$newer" = 1 ] || [ "$ver" = "$LD_VERSION" ]; then
-    [ -x "$LD_LATE_ACTION" ] || CHECK_MISSING+="late event action, "
-    if command -v systemctl >/dev/null 2>&1; then
-      [ "$(systemctl is-active "$LD_PROXY_SERVICE" 2>/dev/null)" = active ] || CHECK_MISSING+="WSP filter proxy not running, "
-    fi
-  fi
   CHECK_MISSING="${CHECK_MISSING%, }"
   [ -n "$CHECK_MISSING" ] && return 2
   if [ "$newer" = 1 ]; then
-    CHECK_NEWER="V$ver build $build"
+    CHECK_NEWER="$ver build $build"
     return 3
   fi
   return 0
@@ -863,23 +880,23 @@ Install the AWV Endpoint Block now?" 18 "$(dialog_width 84)" 2>/dev/null; then
   print_success "AWV Endpoint Block installed: AWV is now blocked"
 }
 
-# --- Option 12: MiCollab Lockdown (MISA-2026-0015, KB000129466)
-# Mitel's hardening script restricts everything reachable from the Internet to
-# the MiCollab Client paths. It needs settings only the technician knows, so
-# install_lockdown follows Mitel's "MiCollab Lockdown V2.0 Installation Guide"
-# (micollab-lockdown_V2.0 build 5):
+# --- Option 12: MiCollab Harden (MISA-2026-0015, KB000129466)
+# Mitel's hardening script restricts what untrusted networks can reach to the
+# MiCollab Client paths. It needs settings only the technician knows, so
+# install_lockdown follows Mitel's "MiCollab-Harden Installation Guide" v3
+# (micollab-harden-v3.0 build 3, which replaces micollab-lockdown V1.x / V2.0):
 #   section 2  supported versions: 10.3 and later, 10.2.1.205, 9.8.3.203
 #   section 4  checklist: the AWV Endpoint Block's verify.sh if it is installed,
 #              backup copies, the original Connection Point (cpctl) setting;
 #              a missing AWV patch for this version (option 10 / 9 / 7) is
-#              shown as a warning. V1.0 / V1.1 need not be removed: V2.0
-#              installs on top and keeps the stored settings
+#              shown as a warning. micollab-lockdown need not be removed:
+#              micollab-harden installs on top and keeps the stored settings
 #   section 5  settings, asked in dialogs: topology, MBG address(es), level,
 #              trusted hosts (also on-premises Exchange servers, at level wan
-#              too), extra LAN networks, native chat
+#              too), extra LAN networks. There is no chat option any more
 #   section 6  checksum, preview (changes nothing), then install, which ends
-#              with the lockdown's own self-test. The first V2.0 install
-#              restarts the UC server (up to 5 minutes)
+#              with the script's own self-test. The first install without
+#              micollab-lockdown V2.0 restarts the UC server (up to 5 minutes)
 #   section 7  test and status are left to the technician (status can take
 #              several minutes)
 
@@ -907,7 +924,7 @@ ld_top_sources() {
 ld_ask() { run_dialog "$@" 3>&1 1>&2 2>&3 3>&-; }
 ld_cancelled() {
   clear
-  print_info "MiCollab Lockdown cancelled. Nothing was changed."
+  print_info "MiCollab Harden cancelled. Nothing was changed."
 }
 
 # The AWV patch option for this MiCollab version (MISA-2026-0012 / -0006)
@@ -921,38 +938,59 @@ ld_awv_patch_opt() {
 
 # Returns 0 = installed, 1 = wrong version, 2 = cancelled, 3 = failed
 install_lockdown() {
-  local w dir out eb_note awv_note="" up_note="" bdir cpctl mode topo level mbg="" allow trusted="" chat
-  local cands top ts log rc def f a shown popt ver
+  local w dir out eb_note awv_note="" up_note="" hf_note="" restart bdir cpctl mode topo level
+  local mbg="" allow trusted cands top ts log rc def f a shown popt ver oldver
   local -a args
   w=$(dialog_width 78)
   dir="$LD_DIR/$LD_PKG"
 
   # --- Guide section 2: supported versions
   if ! ld_supported "$MasVersion"; then
-    print_error "The MiCollab Lockdown V$LD_VERSION supports MiCollab 10.3 and later, 10.2.1.205 and 9.8.3.203 (this server: $MasVersion). Upgrade first. Skipping."
+    print_error "MiCollab Harden $LD_VERSION supports MiCollab 10.3 and later, 10.2.1.205 and 9.8.3.203 (this server: $MasVersion). Upgrade first. Skipping."
     return 1
   fi
   case "$MasVersion" in
     10.2.1.205|9.8.3.203)
-      print_info "MiCollab $MasVersion has reached end of support: Mitel offers the lockdown there only as a temporary measure. Plan the upgrade." ;;
+      print_info "MiCollab $MasVersion has reached end of support: Mitel offers the hardening script there only as a temporary measure. Plan the upgrade to 10.3 HF1 ($LD_HF1) or later." ;;
   esac
+  # Builds before 10.3 HF1: MiVB Business Console through the MBG, "Forgot
+  # password" and the mobile log upload stay LAN only (guide section 8)
+  if version_lt "$MasVersion" "$LD_HF1"; then
+    hf_note="\nBefore 10.3 HF1 ($LD_HF1): MiVB Business Console through the MBG, \"Forgot password\" and mobile log upload work from the LAN only. Mitel advises upgrading to 10.3 HF1."
+    print_info "MiCollab $MasVersion is older than 10.3 HF1 ($LD_HF1): Mitel advises upgrading. Until then MiVB Business Console through the MBG, \"Forgot password\" and mobile log upload work from the LAN only."
+  fi
   # The AWV patch for this version should be in place as well
   popt=$(ld_awv_patch_opt "$MasVersion")
   if [ -n "$popt" ]; then
     check_rpm "$popt"
     case $? in
       0|3) print_success "AWV patch for $MasVersion (option $popt) is installed" ;;
-      *)   print_error "The AWV patch for $MasVersion (option $popt) is not installed. Install it as well: the lockdown does not fix the vulnerabilities."
+      *)   print_error "The AWV patch for $MasVersion (option $popt) is not installed. Install it as well: the hardening script does not fix the vulnerabilities."
            awv_note="\n\Zb\Z1AWV patch (option $popt) is NOT installed: install it as well.\Zn" ;;
     esac
   fi
-  ver=$(ld_db Version)
-  if [ -n "$(ld_db Level)" ] && { [ -z "$ver" ] || version_lt "$ver" "$LD_VERSION"; }; then
-    up_note="\nLockdown V${ver:-1.x} is installed: V$LD_VERSION installs on top (no need to remove it). The stored settings are offered below."
+
+  # What is installed now decides the restart (guide section 4)
+  restart="The first install restarts the UC server once: all MiCollab Client sessions reconnect, and it can take up to 5 minutes."
+  if [ -n "$(ld_db Level)" ]; then
+    ver=$(ld_db Version)
+    restart="micollab-harden is installed: only the WSP filter proxy restarts (MiCollab Clients reconnect)."
+    if [ -z "$ver" ] || version_lt "$ver" "$LD_VERSION" || [ "$(ld_db Build)" != "$LD_BUILD" ]; then
+      up_note="\nmicollab-harden ${ver:-?} build $(ld_db Build) is installed: $LD_VERSION build $LD_BUILD replaces it. The stored settings are offered below."
+    fi
+  elif [ -n "$(ld_old_db Level)" ]; then
+    oldver=$(ld_old_db Version)
+    up_note="\nmicollab-lockdown V${oldver:-1.x} is installed: micollab-harden installs on top (no need to remove it). The stored settings are offered below."
+    [ "$oldver" = 2.0 ] && restart="micollab-lockdown V2.0 is installed: only the WSP filter proxy restarts (MiCollab Clients reconnect)."
+    if [ "$(ld_old_db ChatMode)" = total ]; then
+      restart="micollab-lockdown used --chat total: native text chat is switched back on, which restarts the UC server (up to 5 minutes)."
+    fi
   fi
-  # Guide section 4: the AWV Endpoint Block (option 11) goes before the lockdown,
-  # and its verify.sh must PASS. At level all a lockdown that is already
-  # installed makes verify.sh fail its non-AWV lines, so only warn on a re-run.
+
+  # Guide section 4: the AWV Endpoint Block (option 11) goes before the
+  # hardening script, and its verify.sh must PASS. At level all a hardening
+  # script that is already installed makes verify.sh fail its non-AWV lines,
+  # so only warn on a re-run.
   if check_endpoint_block; then
     if [ -x "$EB_DIR/$EB_PKG/verify.sh" ]; then
       print_info "Running the AWV Endpoint Block's verify.sh (it must end with PASS)"
@@ -960,30 +998,32 @@ install_lockdown() {
       printf '%s\n' "$out" | tail -n 3 | sed 's/^/    | /'
       if grep -q 'verify: PASS' <<< "$out"; then
         eb_note="AWV Endpoint Block (option 11): installed, verify.sh PASS."
-      elif [ -n "$(ld_db Level)" ]; then
+      elif [ -n "$(ld_setting Level)" ]; then
         eb_note="AWV Endpoint Block (option 11): installed; verify.sh did not PASS (expected at level all)."
       else
-        print_error "The AWV Endpoint Block's verify.sh did not PASS. Fix it before installing the lockdown. Skipping."
+        print_error "The AWV Endpoint Block's verify.sh did not PASS. Fix it before installing the hardening script. Skipping."
         return 3
       fi
     else
       eb_note="AWV Endpoint Block (option 11): installed; run its verify.sh by hand, it must PASS."
     fi
-  else
+  elif version_lt "$MasVersion" "$LD_HF1"; then
     eb_note="AWV Endpoint Block (option 11): NOT installed. If the customer does not use AWV at all, cancel and install option 11 first."
+  else
+    eb_note="AWV Endpoint Block (option 11): not installed. On 10.3 HF1 and later AWV is disabled by default."
   fi
 
   # Backup copies and the original Connection Point setting (guide section 4, step 4)
-  bdir="$LD_DIR/lockdown-prep-$(date +%Y%m%d-%H%M%S)"
+  bdir="$LD_DIR/harden-prep-$(date +%Y%m%d-%H%M%S)"
   mkdir -p "$bdir" || die "Failed to create $bdir"
   for f in "$HTTPD_CONF" "$MASQ" "$DB_CONFIG_FILE"; do
     cp -a "$f" "$bdir/" 2>/dev/null || print_error "Could not back up $f"
   done
   cpctl=$("$DB_CMD" configuration getprop cpctl access 2>/dev/null)
   {
-    echo "cpctl access before the lockdown: ${cpctl:-unset}"
+    echo "cpctl access before micollab-harden: ${cpctl:-unset}"
     [ -f "$EB_CPCTL_ORIG" ] && echo "original value saved by the AWV Endpoint Block: $(cat "$EB_CPCTL_ORIG")"
-    echo "Needed if both the AWV Endpoint Block and the lockdown are removed (guide section 9)."
+    echo "Needed if both the AWV Endpoint Block and micollab-harden are removed (guide section 9)."
   } > "$bdir/cpctl-access.txt"
   print_success "Backup copies and the cpctl setting saved in $bdir (take a VM snapshot as well)"
 
@@ -994,26 +1034,27 @@ install_lockdown() {
   [ "$(sha256_of "$dir/$LD_SCRIPT")" = "$LD_SCRIPT_SHA256" ] || die "Checksum mismatch for $LD_SCRIPT (it must match Mitel's guide). Not installing."
   chmod 755 "$dir/$LD_SCRIPT" || die "Failed to make $LD_SCRIPT executable"
   grep -q $'\r' "$dir/$LD_SCRIPT" && die "$LD_SCRIPT has Windows line endings. Not installing."
-  print_success "Lockdown V$LD_VERSION build $LD_BUILD checked and extracted to $dir"
+  print_success "$LD_SCRIPT build $LD_BUILD checked and extracted to $dir"
 
-  # --- Guide section 5: settings. A re-run (or a V1.x upgrade) offers the stored values.
+  # --- Guide section 5: settings. A re-run (or an upgrade from
+  # micollab-lockdown) offers the stored values.
   mode=$("$DB_CMD" configuration get SystemMode 2>/dev/null)
-  def=$(ld_db Topology)
+  def=$(ld_setting Topology)
   if [ -z "$def" ]; then
     case "$mode" in servergateway*) def=gateway ;; *) def=mbg ;; esac
   fi
-  topo=$(ld_ask --title " MiCollab Lockdown 1/5: topology " --default-item "$def" --menu \
+  topo=$(ld_ask --title " MiCollab Harden 1/4: topology " --default-item "$def" --menu \
 "How does Internet traffic reach this server? (guide section 5)\n\n\
 SystemMode is ${mode:-unknown}. That is only a hint: choose mbg whenever Internet \
-traffic comes through an external MBG (Web Proxy).\n\n$eb_note$awv_note$up_note" 21 "$w" 2 \
+traffic comes through an external MBG (Web Proxy).\n\n$eb_note$awv_note$up_note$hf_note" 23 "$w" 2 \
     gateway "MiCollab has its own WAN interface (server-gateway)" \
     mbg     "Internet traffic arrives through an external MBG") || { ld_cancelled; return 2; }
 
   if [ "$topo" = mbg ]; then
     cands=$(ld_mbg_candidates); top=$(ld_top_sources)
-    mbg=$(ld_db MbgHosts); [ -z "$mbg" ] && mbg="$cands"
+    mbg=$(ld_setting MbgHosts); [ -z "$mbg" ] && mbg="$cands"
     while :; do
-      mbg=$(ld_ask --title " MiCollab Lockdown 2/5: external MBG address(es) " --inputbox \
+      mbg=$(ld_ask --title " MiCollab Harden 2/4: external MBG address(es) " --inputbox \
 "LAN-side address of EVERY external MBG that forwards Internet traffic to this server: \
 all cluster nodes and every separate MBG, separated by spaces. The list replaces the stored one. \
 Not the WAN address, and not the MBG inside MiCollab.\n\n\
@@ -1025,16 +1066,16 @@ Behind an MBG the top source should be the MBG." 17 "$w" "$mbg") || { ld_cancell
     done
   fi
 
-  def=$(ld_db Level); [ -z "$def" ] && def=wan
-  level=$(ld_ask --title " MiCollab Lockdown 3/5: level " --default-item "$def" --menu \
+  def=$(ld_setting Level); [ -z "$def" ] && def=wan
+  level=$(ld_ask --title " MiCollab Harden 3/4: level " --default-item "$def" --menu \
 "Who keeps full access? (guide section 5)" 11 "$w" 2 \
     wan "Internet: MiCollab Client only. LAN: unchanged (recommended)" \
     all "LAN restricted too: only trusted hosts keep full access") || { ld_cancelled; return 2; }
 
-  trusted=$(ld_db Trusted)
+  trusted=$(ld_setting Trusted)
   if [ "$level" = all ]; then
     while :; do
-      trusted=$(ld_ask --title " MiCollab Lockdown 3/5: trusted hosts " --inputbox \
+      trusted=$(ld_ask --title " MiCollab Harden 3/4: trusted hosts " --inputbox \
 "Hosts that keep full access at level all, separated by spaces: admin workstations, \
 MiVB / MX-ONE call servers, peer MiCollab nodes, integration servers, and on-premises \
 Exchange servers. \"local\" = all MSL local networks. They must connect directly, not \
@@ -1044,9 +1085,9 @@ Anyone not listed loses Server Manager." 15 "$w" "$trusted") || { ld_cancelled; 
       [ -n "$trusted" ] && break
     done
   else
-    # V2.0: at level wan too, only --trusted hosts may send Exchange EWS push
+    # At level wan too, only --trusted hosts may send Exchange EWS push
     # notifications (on-premises calendar presence; Office 365 is not affected)
-    trusted=$(ld_ask --title " MiCollab Lockdown 3/5: on-premises Exchange (optional) " --inputbox \
+    trusted=$(ld_ask --title " MiCollab Harden 3/4: on-premises Exchange (optional) " --inputbox \
 "On-premises Exchange server(s) used for calendar presence, separated by spaces. \
 Without them calendar presence stops updating. Leave empty for Office 365 or no \
 Exchange integration.\n\n\
@@ -1054,25 +1095,21 @@ At level wan these hosts get no other extra access." 13 "$w" "$trusted") || { ld
     trusted=$(echo $trusted | tr ',' ' ' | xargs)
   fi
 
-  allow=$(ld_ask --title " MiCollab Lockdown 4/5: extra LAN networks (optional) " --inputbox \
+  allow=$(ld_ask --title " MiCollab Harden 4/4: extra LAN networks (optional) " --inputbox \
 "VPN pools or other networks that are NOT MSL local networks but should be treated \
-as LAN for web access, e.g. 172.16.50.0/24. Leave empty if there are none." 11 "$w" \
-    "$(ld_db AllowFrom)") || { ld_cancelled; return 2; }
+as LAN for web access, e.g. 172.16.50.0/24. Leave empty if there are none.\n\n\
+For full access, add the pool as an MSL local network instead." 13 "$w" \
+    "$(ld_setting AllowFrom)") || { ld_cancelled; return 2; }
   allow=$(echo $allow | tr ',' ' ' | xargs)
 
-  def=$(ld_db ChatMode); [ -z "$def" ] && def=attachments
-  chat=$(ld_ask --title " MiCollab Lockdown 5/5: native MiCollab chat " --default-item "$def" --menu \
-"MiCollab's own chat. File attachments are always blocked and existing \
-ones are moved to quarantine. CloudLink chat is never affected." 13 "$w" 2 \
-    attachments "Text chat keeps working, sending files fails" \
-    total       "All native chat off - RESTARTS the UC server") || { ld_cancelled; return 2; }
-
-  args=(--topology "$topo" --level "$level" --chat "$chat")
-  [ -n "$mbg" ]     && args+=(--mbg "$mbg")
-  [ -n "$trusted" ] && args+=(--trusted "$trusted")
-  [ -n "$allow" ]   && args+=(--allow "$allow")
+  # The list options replace the stored values, so give all three every time:
+  # an emptied answer then clears the stored list as well
+  args=(--topology "$topo" --level "$level" --mbg "$mbg" --trusted "$trusted" --allow "$allow")
   shown=""                              # the options as you would type them
-  for a in "${args[@]}"; do [[ "$a" == *" "* ]] && a="\"$a\""; shown+="$a "; done
+  for a in "${args[@]}"; do
+    if [ -z "$a" ]; then a='""'; elif [[ "$a" == *" "* ]]; then a="\"$a\""; fi
+    shown+="$a "
+  done
   shown="${shown% }"
   clear
 
@@ -1084,44 +1121,44 @@ ones are moved to quarantine. CloudLink chat is never affected." 13 "$w" 2 \
   rc=$?
   if [ "$rc" -ne 0 ]; then
     cat "$log"
-    print_error "The lockdown preview stopped (exit $rc). Nothing was changed. Output saved in $log"
+    print_error "The micollab-harden preview stopped (exit $rc). Nothing was changed. Output saved in $log"
     return 3
   fi
-  run_dialog --title " Lockdown preview - nothing has been changed " --textbox "$log" \
+  run_dialog --title " micollab-harden preview - nothing has been changed " --textbox "$log" \
     $((TERM_ROWS - 3)) "$(dialog_width 120)" 2>/dev/null
-  if ! run_dialog --title " Install the MiCollab Lockdown? " --defaultno --yesno \
+  if ! run_dialog --title " Install MiCollab Harden? " --defaultno --yesno \
 "Settings: $shown\n\n\
-In the preview, check: MiCollab (MAS) says (supported); Topology, Level, MBG proxy, \
-Chat and Firewall are right; no warning that an MBG or LAN address is missing from --mbg.\n\n\
-\Zb\Z1The first V2.0 install restarts the UC server: all MiCollab Client sessions \
-reconnect, and it can take up to 5 minutes. Do not press Ctrl+C.\Zn \
+In the preview, check: MiCollab (MAS) says (supported); Topology, Level, MBG proxy, Chat, \
+Firewall, Visual voicemail, MiVB Console SOAP and Forgot pw/feedback are right; no warning \
+that an MBG or LAN address is missing from --mbg.\n\n\
+\Zb\Z1$restart Do not press Ctrl+C.\Zn \
 Apache and the firewall reload. From the Internet only MiCollab Client keeps working \
-(no Server Manager, AWV web, NuPoint web portal, visual voicemail).\n\n\
-Install now?" 20 "$w" 2>/dev/null; then
+(no Server Manager, AWV web, NuPoint web portal).\n\n\
+Install now?" 21 "$w" 2>/dev/null; then
     clear
-    print_info "MiCollab Lockdown not confirmed. Nothing was changed (preview saved in $log)."
+    print_info "MiCollab Harden not confirmed. Nothing was changed (preview saved in $log)."
     return 2
   fi
   clear
 
-  # --- Guide section 6 step 6: install (ends with the lockdown's own self-test;
+  # --- Guide section 6 step 6: install (ends with the script's own self-test;
   # on an error it restores the previous configuration)
   log="$dir/install-$ts.log"
   print_info "Running: $LD_SCRIPT install $shown"
-  print_info "This can pause for up to 5 minutes while the UC server restarts. Do not press Ctrl+C."
+  print_info "$restart Do not press Ctrl+C."
   ( cd "$dir" && ./"$LD_SCRIPT" install "${args[@]}" ) </dev/null 2>&1 | tee "$log"
   rc=${PIPESTATUS[0]}
   if [ "$rc" -ne 0 ]; then
-    print_error "The lockdown install or its self-test reported a problem (exit $rc); it restores the previous configuration. Output saved in $log - raise a ticket with Mitel."
+    print_error "micollab-harden install or its self-test reported a problem (exit $rc); it restores the previous configuration. Output saved in $log - raise a ticket with Mitel."
     return 3
   fi
-  print_success "MiCollab Lockdown V$LD_VERSION installed (output saved in $log)"
+  print_success "MiCollab Harden $LD_VERSION installed (output saved in $log)"
   # Guide section 7
-  print_info "In a few minutes, when the services have started: cd $dir && ./$LD_SCRIPT test   (every line must say ok)"
+  print_info "In a few minutes, when the services have started: cd $dir && ./$LD_SCRIPT test   (every line must say ok; NO ANSWER = still starting, run it again)"
   print_info "Then: ./$LD_SCRIPT status   (takes several minutes; the first run records known findings - run it twice)"
-  [ "$topo" = mbg ] && print_info "On each external MBG: Remote proxy for this server - Associated Apps MiCollab Client and Deployment Unit only, no remote admin access, no AWV listen port"
-  print_info "From a PC on the Internet: protected paths must return 403 (404 through an MBG), and only TCP 36008 may be open"
-  print_info "Remove: cd $dir && ./$LD_SCRIPT uninstall"
+  [ "$topo" = mbg ] && print_info "On each external MBG: Remote proxy for this server - Associated Apps MiCollab Client, Deployment Unit and MiCollab Unified Messaging only, no remote admin access, no AWV listen port. Then run the check that test prints, from each MBG."
+  print_info "From a PC on the Internet: /server-manager/ must return 403 (404 through an MBG), and only TCP 36008 may be open. From the LAN: TCP 9090, 8890 and 5106 must be closed."
+  print_info "Remove: cd $dir && ./$LD_SCRIPT uninstall   (also removes micollab-lockdown; restarts the UC server)"
 }
 
 # --- Option 13: Disable AWV services (MISA-2026-0012 mitigation)

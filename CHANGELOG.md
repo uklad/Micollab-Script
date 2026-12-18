@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.6.0
+- **Option 12 now installs MiCollab Harden v3.0 build 3** (`micollab-harden-v3.0_build3.zip`), which replaces micollab-lockdown V2.0, following Mitel's "MiCollab-Harden Installation Guide" v3:
+  - **Upgrade from micollab-lockdown V1.0 / V1.1 / V2.0:** the installed check shows it as `Incomplete` until micollab-harden is installed on top. The questions offer the stored micollab-lockdown settings.
+  - **No chat question:** micollab-harden always blocks attachments only. A server where micollab-lockdown used `--chat total` gets native text chat back (UC server restart); the confirm dialog says so.
+  - **Restart warning matches the situation:** the UC server restarts on a first install, but only the TCP 36008 filter proxy restarts on top of micollab-lockdown V2.0 or micollab-harden.
+  - **10.3 HF1 (10.3.0.105):** on older builds the script notes that MiVB Business Console through the MBG, "Forgot password" and mobile log upload stay LAN only, and that Mitel advises the upgrade. On 10.3 HF1 the AWV Endpoint Block note says AWV is disabled by default.
+  - **Lists always passed:** `--mbg`, `--trusted` and `--allow` are always given, so emptying an answer also clears the stored list.
+  - **Installed check:** looks at the `micollab-harden` record, fragments, event actions, httpd.conf / masq rules and the `micollab-wsp-proxy` service. `micollab-harden-v3.0` must match the SHA256 in Mitel's guide.
+- Option 12 is now called "MiCollab Harden" in the menu and report. Backups go to `/root/harden-prep-<date-time>/`.
+- Both offline installers rebuilt with the new package.
+
 ## Complete offline version (with 3.5.0)
 - `tools/build-offline.sh --full` builds `micollab-patch-installer-offline-full.sh`: all options (1-13) with every pinned Mitel package appended as a tar archive (about 95 MB). Each package is SHA256-checked as it is unpacked. Too large for the repository, so it is built locally and listed in `.gitignore`.
 
