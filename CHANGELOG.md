@@ -1,5 +1,8 @@
 # Changelog
 
+## 3.6.2
+- **Fix:** on MiCollab 10.3 HF1 (10.3.0.105) and later, option 13 showed as `INCOMPLETE`: HF1 disables some AWV services itself, which the check took for a half-done option 13. On those versions it is now `Not required`, unless option 13 was run there (its `/root/awv-enable.sh` exists) and every AWV service is off.
+
 ## 3.6.1
 - **Option 13 (Disable AWV services) is not required on MiCollab 10.3 HF1 (10.3.0.105) and later**, where AWV is disabled by default. It is shown as `Not required` in the menu and report, and is skipped (`Skipped (not required)`) if ticked.
 

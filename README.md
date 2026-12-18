@@ -10,7 +10,7 @@
 >
 > If you don't accept this, don't use the script.
 
-A bash script (v3.6.1) for Mitel MiCollab servers (6.0 to 10.3). It checks which Mitel security patches the server needs, installs the ones you tick, verifies them, and prints a status report.
+A bash script (v3.6.2) for Mitel MiCollab servers (6.0 to 10.3). It checks which Mitel security patches the server needs, installs the ones you tick, verifies them, and prints a status report.
 
 ## Contents
 - [Quick start](#quick-start)

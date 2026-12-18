@@ -32,7 +32,7 @@
 # ============================================================================
 # 1. Settings
 # ============================================================================
-SCRIPT_VERSION="3.6.1"
+SCRIPT_VERSION="3.6.2"
 
 FORCE_EB=0                            # --force: force-install option 11
 
@@ -632,6 +632,14 @@ check_awv_disabled() {
   [ -f "$AWV_ENABLE_SCRIPT" ] && CHECK_WHEN=$(file_date "$AWV_ENABLE_SCRIPT")
   CHECK_MISSING="${enabled%, }"
   [ -n "$running" ] && CHECK_MISSING+="${CHECK_MISSING:+, }still running: ${running% }"
+  if awv_off_by_default; then
+    # 10.3 HF1 and later disable AWV themselves: services found disabled are
+    # Mitel's default, not a half-done option 13. Installed only if option 13
+    # ran here (its undo script exists) and everything is off.
+    [ -z "$CHECK_MISSING" ] && [ -f "$AWV_ENABLE_SCRIPT" ] && return 0
+    reset_check
+    return 1
+  fi
   [ -z "$CHECK_MISSING" ] && return 0
   return 2
 }
