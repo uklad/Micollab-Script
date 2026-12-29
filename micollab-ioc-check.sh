@@ -1,6 +1,6 @@
 #!/bin/bash
 #------------------------------------------------------------------------------
-# micollab-ioc-check.sh  v1.8  (2026-12-11)
+# micollab-ioc-check.sh  v1.9  (2026-12-29)
 #
 # Read-only compromise check for Mitel MiCollab (MSL) servers. It uses:
 #   [A] the indicators and artifacts published by Accenture APEX Labs for the
@@ -53,7 +53,7 @@
 #------------------------------------------------------------------------------
 set -u
 export LC_ALL=C
-VERSION="1.8"
+VERSION="1.9"
 PROG=${0##*/}
 SOURCE_URL="https://accenture.github.io/cyber-intelligence/micollab-exploitation/"
 
@@ -162,8 +162,13 @@ TOOL_RE='(^|[/ ])(smbclient|ldapsearch|expect|sshpass|impacket[^ ]*|GetUserSPNs(
 # Root operator / backdoor C2 (81.90.25.0/24), beacon C2, payload server, and
 # SSH pivot hosts of an earlier actor
 IR_IP_RE='81\.90\.25\.[0-9]{1,3}|216\.203\.20\.197|168\.100\.9\.153|91\.210\.109\.234|45\.150\.109\.247'
-# Backdoor C2 fallback domain and the Ethereum contract it reads its C2 from
-IR_DOMAIN_RE='aptinyourhousebaby\.shop|0x87672e84c9A96194642d1Dd2B7bB56359B567a1c'
+# Backdoor C2 domains and the Ethereum wallet that writes the current one on
+# chain, where the backdoor reads it: aptinyourhousebaby.shop from 2026-12-06,
+# hurricanehomeprep.org from 2026-12-24 (reported to ThreatFox as EtherRAT).
+# It can change again; the wallet address is the more lasting string. Wallet:
+# 0x87672e84c9A96194642d1Dd2B7bB56359B567a1c, matched in any letter case and
+# with or without the 0x, as code and Ethereum requests write it both ways
+IR_DOMAIN_RE='aptinyourhousebaby\.shop|hurricanehomeprep\.org|87672[eE]84[cC]9[aA]96194642[dD]1[dD][dD]2[bB]7[bB][bB]56359[bB]567[aA]1[cC]'
 # Sources that exploited AWC / NuPoint (not Tor exits, which are shared)
 IR_EXPLOIT_SRC_RE='^(81\.90\.25\.[0-9]+|217\.156\.67\.106|185\.233\.166\.156|66\.232\.121\.113|204\.8\.96\.76|13\.140\.168\.109|23\.234\.72\.68|202\.67\.47\.27|45\.194\.92\.59|31\.220\.79\.206|38\.55\.97\.105|193\.24\.211\.122|178\.239\.16\.43|77\.91\.71\.3|5\.188\.86\.198|192\.255\.151\.208|5\.182\.206\.39|5\.104\.73\.212)$'
 # Beacon, web shell, staging and result file names
@@ -1128,7 +1133,7 @@ Checks Accenture recommends that this script cannot do on the MiCollab server:
        - TLS certificate SHA-256 $IOC_CERT_SHA256
        - JARM $IOC_JARM (supporting only)
        - [I] 81.90.25.0/24 (root operator and backdoor C2, TCP/443 and 8000), 216.203.20.197 (/cmd /out /beat),
-         168.100.9.153 (/f/*.sh, /out), aptinyourhousebaby.shop, public Ethereum RPC nodes (backdoor C2 lookup)
+         168.100.9.153 (/f/*.sh, /out), aptinyourhousebaby.shop, hurricanehomeprep.org, public Ethereum RPC nodes (backdoor C2 lookup)
   3. Domain controllers: MiCollab's LDAP connector account authenticating to many domain controllers
      within minutes, LDAPS directory exports, a network logon over an SMB admin share, and bursts of
      RC4 Kerberos service-ticket requests (Kerberoasting).
