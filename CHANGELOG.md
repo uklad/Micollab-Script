@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.6.3
+- **Option 12 now installs MiCollab Harden v3.0 build 4** (`micollab-harden-v3.0_build4.zip`), which replaces build 3 (KB000129466 v5.0). It fixes the verification tests, which could not complete on MiCollab 9.8 SP3 FP2 (9.8.3.203).
+- **Build 3 still counts as installed**, as Mitel says no action is needed where it installed successfully. Only on 9.8.3.203 is it shown as `Incomplete` until build 4 is installed.
+- `micollab-mitigations-offline.sh` rebuilt with build 4.
+
 ## 3.6.2
 - **Fix:** on MiCollab 10.3 HF1 (10.3.0.105) and later, option 13 showed as `INCOMPLETE`: HF1 disables some AWV services itself, which the check took for a half-done option 13. On those versions it is now `Not required`, unless option 13 was run there (its `/root/awv-enable.sh` exists) and every AWV service is off.
 

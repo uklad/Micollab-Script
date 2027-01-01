@@ -32,7 +32,7 @@
 # ============================================================================
 # 1. Settings
 # ============================================================================
-SCRIPT_VERSION="3.6.2"
+SCRIPT_VERSION="3.6.3"
 
 FORCE_EB=0                            # --force: force-install option 11
 
@@ -61,7 +61,7 @@ declare -A PATCH_SHA256=(
   ['MISA-2026-0006/AWV-11157_FixPatch_MAS_9.8SP3FP1_10July26.zip']='812f7ee2eaf859338bd766da251e85b03cdb42ef29f7fd6cad200c1c3727b35a'
   ['MISA-2026-0012/AWV-11322_FixPatch_MAS_10.3_HF1.zip']='d4bd9801762340ab3304f191a32839563d92da963c40a224a845c91a370d3ec4'
   ['MISA-2026-0012/MiCollab-10.3-AWC-Endpoint-Block-1.0.tar.gz']='5478630a3ca3f8015c88d09a62ae4e199d62de0f6cbbfa82c7ca0ca7f8dd54e6'
-  ['MISA-2026-0015/micollab-harden-v3.0_build3.zip']='b1f3137d5a57d516623f4a2e93df077d87940e4029994488815d773bffe2b730'
+  ['MISA-2026-0015/micollab-harden-v3.0_build4.zip']='d2579a32b957eb6116423b0c1ada11673092291050184b905e4d43d2571fcb98'
 )
 
 # Paths on the MiCollab server
@@ -94,12 +94,15 @@ EB_CPCTL_ORIG="/root/awc-endpoint-block-patch/cpctl-access.orig"   # cpctl value
 # replaces micollab-lockdown V1.x / V2.0. Extracted to LD_DIR, as in Mitel's
 # installation guide, so test / status / uninstall can be run later.
 LD_DIR="/root"
-LD_ZIP="micollab-harden-v3.0_build3.zip"
+LD_ZIP="micollab-harden-v3.0_build4.zip"
 LD_PKG="micollab-harden-v3.0"         # folder inside the zip
 LD_SCRIPT="micollab-harden-v3.0"
-LD_SCRIPT_SHA256="540abc61ac619ff04000ad0413ed7fd727973afccc3d18bbc7fe793610f5ed2d"   # from Mitel's guide
+LD_SCRIPT_SHA256="86aaec927cd6df29e9e89a654e71a67ffef256836704ccc61a0cc4a0ad5daa35"   # build 4, from Mitel's zip (KB000129466 v5.0)
 LD_VERSION="3.0"                      # version and build the script stores
-LD_BUILD=3
+LD_BUILD=4
+# The oldest build that needs no reinstall (KB000129466 v5.0): build 4 only
+# fixes the verification tests on MiCollab 9.8.3.203, so build 3 is fine elsewhere
+ld_min_build() { if [ "$MasVersion" = 9.8.3.203 ]; then echo 4; else echo 3; fi; }
 LD_DBKEY="micollab-harden"            # its record in the configuration db
 LD_OLD_DBKEY="micollab-lockdown"      # the record of micollab-lockdown V1.x / V2.0
 LD_LATE_ACTION="/etc/e-smith/events/actions/micollab-harden-late"
@@ -528,7 +531,8 @@ check_endpoint_block() {
 # micollab-harden (Level, Topology, Version, Build). Installed when that record
 # exists, its four template fragments and enforce / late event actions are
 # there, the live httpd.conf and masq carry its rules, the TCP 36008 filter
-# proxy runs, and the stored version / build is this one.
+# proxy runs, and the stored version / build is this one (or build 3, see
+# ld_min_build).
 # micollab-lockdown V1.x / V2.0 (record micollab-lockdown) counts as
 # incomplete: micollab-harden installs on top and keeps its settings.
 # Sets LD_SETTINGS to a summary of the stored settings.
@@ -566,7 +570,7 @@ check_lockdown() {
   # micollab-harden 1.0 (builds 1-2) or an earlier 3.0 build: install again
   if [ -z "$ver" ] || version_lt "$ver" "$LD_VERSION"; then
     CHECK_MISSING+="${ver:-an earlier version} installed, not $LD_VERSION (install again to upgrade), "
-  elif [ "$ver" = "$LD_VERSION" ] && [[ "$build" =~ ^[0-9]+$ ]] && [ "$build" -lt "$LD_BUILD" ]; then
+  elif [ "$ver" = "$LD_VERSION" ] && [[ "$build" =~ ^[0-9]+$ ]] && [ "$build" -lt "$(ld_min_build)" ]; then
     CHECK_MISSING+="build $build installed, not $LD_BUILD (install again), "
   elif version_lt "$LD_VERSION" "$ver" || { [[ "$build" =~ ^[0-9]+$ ]] && [ "$build" -gt "$LD_BUILD" ]; }; then
     newer=1
@@ -896,7 +900,7 @@ Install the AWV Endpoint Block now?" 18 "$(dialog_width 84)" 2>/dev/null; then
 # Mitel's hardening script restricts what untrusted networks can reach to the
 # MiCollab Client paths. It needs settings only the technician knows, so
 # install_lockdown follows Mitel's "MiCollab-Harden Installation Guide" v3
-# (micollab-harden-v3.0 build 3, which replaces micollab-lockdown V1.x / V2.0):
+# (micollab-harden-v3.0 build 4, which replaces micollab-lockdown V1.x / V2.0):
 #   section 2  supported versions: 10.3 and later, 10.2.1.205, 9.8.3.203
 #   section 4  checklist: the AWV Endpoint Block's verify.sh if it is installed,
 #              backup copies, the original Connection Point (cpctl) setting;
@@ -1043,7 +1047,7 @@ install_lockdown() {
   # the script's checksum from the guide, executable, LF line endings
   download_patch "MISA-2026-0015/$LD_ZIP"
   unzip -o -q "$PATCH_FILE" -d "$LD_DIR" || die "Failed to extract $PATCH_FILE to $LD_DIR"
-  [ "$(sha256_of "$dir/$LD_SCRIPT")" = "$LD_SCRIPT_SHA256" ] || die "Checksum mismatch for $LD_SCRIPT (it must match Mitel's guide). Not installing."
+  [ "$(sha256_of "$dir/$LD_SCRIPT")" = "$LD_SCRIPT_SHA256" ] || die "Checksum mismatch for $LD_SCRIPT (it must match Mitel's build $LD_BUILD). Not installing."
   chmod 755 "$dir/$LD_SCRIPT" || die "Failed to make $LD_SCRIPT executable"
   grep -q $'\r' "$dir/$LD_SCRIPT" && die "$LD_SCRIPT has Windows line endings. Not installing."
   print_success "$LD_SCRIPT build $LD_BUILD checked and extracted to $dir"

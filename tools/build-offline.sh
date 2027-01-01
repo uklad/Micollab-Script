@@ -43,7 +43,7 @@ else
   PACKAGES=(
     "MISA-2026-0012/AWV-11322_FixPatch_MAS_10.3_HF1.zip"
     "MISA-2026-0012/MiCollab-10.3-AWC-Endpoint-Block-1.0.tar.gz"
-    "MISA-2026-0015/micollab-harden-v3.0_build3.zip"
+    "MISA-2026-0015/micollab-harden-v3.0_build4.zip"
   )
 fi
 
@@ -169,7 +169,7 @@ else
 # downloaded:
 #   10  MISA-2026-0012 patch for MiCollab 10.3.0.18 (AWV-11322 HF1, awc-audio-newupg-10.3.0.8)
 #   11  MISA-2026-0012 mitigation: AWV Endpoint Block (MiCollab-10.3-AWC-Endpoint-Block-1.0)
-#   12  MISA-2026-0015 mitigation: MiCollab Harden (micollab-harden-v3.0 build 3)
+#   12  MISA-2026-0015 mitigation: MiCollab Harden (micollab-harden-v3.0 build 4)
 #   13  MISA-2026-0012 mitigation: Disable AWV services
 #
 # Copy this file to the server (keep LF line endings, e.g. WinSCP in binary

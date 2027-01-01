@@ -10,7 +10,7 @@
 >
 > If you don't accept this, don't use the script.
 
-A bash script (v3.6.2) for Mitel MiCollab servers (6.0 to 10.3). It checks which Mitel security patches the server needs, installs the ones you tick, verifies them, and prints a status report.
+A bash script (v3.6.3) for Mitel MiCollab servers (6.0 to 10.3). It checks which Mitel security patches the server needs, installs the ones you tick, verifies them, and prints a status report.
 
 ## Contents
 - [Quick start](#quick-start)
@@ -123,7 +123,9 @@ Mitel's `MiCollab-10.3-AWC-Endpoint-Block-1.0`. It **stops AWV working**: AWV we
 - Undo: `./uninstall.sh` in the same folder (restarts Apache).
 
 ### Option 12 - MiCollab Harden (MISA-2026-0015)
-Mitel's hardening script `micollab-harden-v3.0` build 3 (KB000129466). It replaces micollab-lockdown V1.x and V2.0; if one of those is installed, Harden installs on top and keeps its settings.
+Mitel's hardening script `micollab-harden-v3.0` build 4 (KB000129466). It replaces micollab-lockdown V1.x and V2.0; if one of those is installed, Harden installs on top and keeps its settings.
+
+**Already on build 3?** Nothing to do, except on MiCollab 9.8 SP3 FP2 (9.8.3.203): install option 12 again there, because build 3's verification tests could not complete.
 
 **What it does:** from the Internet, only MiCollab Client keeps working (HTTPS only). Calls, NuPoint dial-in, CloudLink chat, native text chat and visual voicemail keep working. Server Manager, AWV web, the NuPoint web portal and all other web pages are blocked. Chat file attachments are blocked for everyone. On builds before 10.3 HF1, MiVB Business Console through the MBG, "Forgot password" and mobile log upload work from the LAN only.
 
